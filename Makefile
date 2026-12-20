@@ -20,7 +20,7 @@ down: ## Stop and remove containers
 
 install: ## Install package in editable mode with dev dependencies
 	@echo "→ Installing dependencies..."
-	pip install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[dev]"
 
 migrate: ## Run database migrations
 	@echo "→ Running migrations..."

@@ -53,6 +53,8 @@ POSTGRES_PASSWORD=localdev
 ### 2. Install and boot
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 make install
 make up
 make migrate
