@@ -1,4 +1,4 @@
-.PHONY: up up-all down dev install migrate create-key revoke-key test test-verbose lint typecheck check clean format help
+.PHONY: up up-all down dev install migrate ingest eval create-key revoke-key test test-verbose lint typecheck check clean format help
 
 APP_NAME = langgraph-fastapi-starter
 # Use the project's virtual environment when there is one, otherwise whatever is on PATH.
@@ -33,6 +33,15 @@ install: ## Install the locked dependencies into .venv (uses uv if available, el
 migrate: ## Run database migrations
 	@echo "→ Running migrations..."
 	$(BIN)alembic upgrade head
+
+ingest: ## Load .md and .txt files for the agent. Usage: make ingest DOCS=path TENANT=default ROOT=. PRUNE=1
+	@echo "→ Ingesting documents..."
+	$(PYTHON) scripts/ingest_documents.py --path "$(or $(DOCS),examples/documents)" \
+		--tenant-id "$(or $(TENANT),default)" --root "$(or $(ROOT),.)" $(if $(filter 1,$(PRUNE)),--prune)
+
+eval: ## Score the agent's answers with your real model (costs a few cents at most)
+	@echo "→ Evaluating answers..."
+	$(PYTHON) scripts/run_evals.py
 
 create-key: ## Create an API key. Usage: make create-key NAME="my-key" ROLE="admin"
 	@echo "→ Creating API key..."

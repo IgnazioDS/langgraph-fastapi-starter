@@ -1,0 +1,52 @@
+[
+  {
+    "question": "How many days do Summit Club members have to return an unused item?",
+    "source": "returns.md",
+    "expect": [["90"]]
+  },
+  {
+    "question": "Which three kinds of items can never be returned?",
+    "source": "returns.md",
+    "expect": [["fuel"], ["rope", "ropes"], ["personalized", "personalised"]]
+  },
+  {
+    "question": "From what order value is standard delivery free?",
+    "source": "shipping.md",
+    "expect": [["75 euro", "75 euros", "75 EUR", "€75", "€ 75", "75€", "75 €", "EUR 75"]]
+  },
+  {
+    "question": "Which countries outside the European Union do you deliver to?",
+    "source": "shipping.md",
+    "expect": [["Switzerland"], ["Norway"]]
+  },
+  {
+    "question": "How long are backpacks covered against defects?",
+    "source": "warranty.md",
+    "expect": [["10 years", "10-year", "ten years", "ten-year"]]
+  },
+  {
+    "question": "My jacket is out of warranty. What does a zipper repair cost?",
+    "source": "warranty.md",
+    "expect": [["25 euro", "25 euros", "25 EUR", "€25", "€ 25", "25€", "25 €", "EUR 25"]]
+  },
+  {
+    "question": "What deposit do I pay to rent a tent?",
+    "source": "rentals.md",
+    "expect": [["120 euro", "120 euros", "120 EUR", "€120", "€ 120", "120€", "120 €", "EUR 120"]]
+  },
+  {
+    "question": "What does it cost if I bring a rented backpack back a day late?",
+    "source": "rentals.md",
+    "expect": [["20 euro", "20 euros", "20 EUR", "€20", "€ 20", "20€", "20 €", "EUR 20"]]
+  },
+  {
+    "question": "When does the Innsbruck store close on weekdays?",
+    "source": "stores.md",
+    "expect": [["18:00", "6 PM", "6:00 PM", "6 p.m.", "6:00 p.m."]]
+  },
+  {
+    "question": "What should I put in the dryer with a down sleeping bag?",
+    "source": "gear-care.md",
+    "expect": [["tennis balls"]]
+  }
+]
