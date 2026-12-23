@@ -49,8 +49,8 @@ All database structure lives in migrations/. The startup sequence is:
 alembic upgrade head → seed (if needed) → run.
 
 **Sync database access, async FastAPI.**
-Use psycopg2 (sync) for database operations inside a thread pool executor.
-FastAPI is async; database calls are sync and offloaded via `run_in_executor`.
+Use psycopg2 (sync) for database operations, never on the event loop: `asyncio.to_thread` in
+async code, or a plain `def` endpoint, which FastAPI runs in a thread.
 Do not introduce SQLAlchemy async. Do not introduce asyncpg. The complexity is not
 worth it at this stage. Document this decision in CLAUDE.md.
 
@@ -60,9 +60,13 @@ relevant context. Use Python's logging module with a JSON formatter. No third-pa
 logging libraries. The founder will replace this with their preferred stack
 (Datadog, Plex, whatever) — keep it swappable.
 
+**Tenant isolation is a query-level rule.**
+`session_id` is chosen by the client, so it is unique only within a tenant. Every query on tenant
+data filters by `tenant_id`, and tools get the tenant from graph state, never from the model.
+
 **API key auth, nothing more.**
-Bearer token in Authorization header. Keys stored as bcrypt hashes in postgres.
-One table: api_keys (id, key_hash, name, tenant_id, role, created_at, last_used_at, revoked_at).
+Bearer token in Authorization header. Keys stored as SHA-256 (lookup) and bcrypt hashes in postgres.
+One table: api_keys (id, key_hash, lookup_hash, name, tenant_id, role, created_at, last_used_at, revoked_at).
 No OAuth. No JWT. No sessions. If a founder needs OAuth, they will add it.
 The starter gives them the hook (a middleware function) but not the complexity.
 
@@ -116,7 +120,8 @@ queries.py contains raw SQL as module-level constants (not f-strings — paramet
 No ORM. No query builder. Named parameters only.
 
 **app/middleware/** — auth.py for API key validation. logging.py for request logging.
-Both are FastAPI middleware, not dependencies (they run on every request).
+Both are FastAPI middleware, not dependencies (they run on every request). The admin check is a
+router dependency, so it does not depend on matching URL strings.
 
 **app/models/** — Pydantic models. requests.py and responses.py.
 Separate from database schema. The API shape and the database shape are allowed to differ.
@@ -127,7 +132,7 @@ No application logic in migrations.
 **scripts/** — Operational scripts: create_api_key.py, revoke_api_key.py,
 health_check.py. Runnable directly. Return exit code 0 on success, 1 on failure.
 
-**tests/** — Mirror of app/. test_routers/, test_services/, test_graph/.
+**tests/** — Mirror of app/. test_routers/, test_services/, test_graph/, test_db/.
 conftest.py provides fixtures: test database, test client, sample api key.
 
 ---

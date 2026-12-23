@@ -1,0 +1,9 @@
+# Allowlist: nothing enters the image unless it is named here, so .env never can.
+*
+!app/
+!migrations/
+!scripts/
+!alembic.ini
+!pyproject.toml
+!uv.lock
+**/__pycache__/

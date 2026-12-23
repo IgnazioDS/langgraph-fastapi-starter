@@ -52,6 +52,8 @@ POSTGRES_PASSWORD=localdev
 
 ### 2. Install and boot
 
+You need Python 3.11+, Docker, and preferably [uv](https://docs.astral.sh/uv/), which installs the exact versions CI tests. Without uv, `make install` falls back to pip.
+
 ```bash
 make install
 make up
@@ -60,7 +62,9 @@ make create-key NAME="local-dev" ROLE="admin"
 make dev
 ```
 
-Save the API key printed by `make create-key`, then call the agent:
+To run everything in Docker instead, use `make up-all`, then create a key with `docker compose exec api python scripts/create_api_key.py --name local-dev --role admin`.
+
+Save the API key printed by `make create-key`. It is an operator key, which manages the keys of every tenant, so give applications a `user` key instead. Then call the agent:
 
 ```bash
 curl -X POST http://localhost:8000/v1/agent/run \
@@ -72,7 +76,7 @@ curl -X POST http://localhost:8000/v1/agent/run \
   }'
 ```
 
-You now have an authenticated agent API with PostgreSQL-backed conversation history. Open [http://localhost:8000/docs](http://localhost:8000/docs) for the interactive OpenAPI UI.
+Add `"stream": true` to receive the answer token by token. Open [http://localhost:8000/docs](http://localhost:8000/docs) for the interactive OpenAPI UI.
 
 For the shortest clone → customize → run → test path, follow [Build Your First Agent](./docs/build-your-first-agent.md).
 
@@ -81,13 +85,16 @@ For the shortest clone → customize → run → test path, follow [Build Your F
 | Capability | Included implementation |
 |---|---|
 | Agent orchestration | Explicit LangGraph tool-calling loop with replaceable nodes, state, tools, and edges |
-| API | Typed FastAPI routes, Pydantic v2 models, OpenAPI docs, and consistent error envelopes |
-| Conversation memory | Tenant-aware sessions and message history persisted in PostgreSQL |
-| RAG foundation | pgvector enabled in the first migration plus a document-retrieval extension point |
+| API | Typed FastAPI routes, Pydantic v2 models, OpenAPI docs, and one error envelope for every failure |
+| Streaming | Server-Sent Events from the same endpoint with `"stream": true` |
+| Model providers | OpenAI, or any OpenAI-compatible server through `OPENAI_BASE_URL` |
+| Conversation memory | Tenant-isolated sessions and message history persisted in PostgreSQL |
+| Cost limits | Caps on agent steps, history length, and model call time |
+| RAG foundation | pgvector enabled in the first migration plus a tenant-scoped retrieval extension point |
 | Authentication | Revocable Bearer API keys, admin/user roles, tenant isolation, and hashed storage |
-| Operations | Liveness/readiness endpoints, request IDs, structured JSON logs, Docker, and Gunicorn |
+| Operations | Liveness/readiness endpoints, request IDs, structured JSON logs, non-root Docker image, and Gunicorn |
 | Database changes | Reproducible Alembic migrations and parameterized SQL |
-| Quality gates | pytest, Ruff, MyPy strict mode, and GitHub Actions CI |
+| Quality gates | pytest against a real PostgreSQL, Ruff, MyPy strict mode, a lockfile, and CI on the oldest and newest supported dependencies |
 
 ### Intentionally not included
 
@@ -164,6 +171,8 @@ langgraph-fastapi-starter/
 ├── docs/build-your-first-agent.md
 ├── docker-compose.yml           # PostgreSQL + pgvector
 ├── Dockerfile                   # Production image
+├── uv.lock                      # Exact dependency versions tested in CI
+├── CHANGELOG.md
 ├── Makefile                     # Supported developer workflows
 └── pyproject.toml
 ```
@@ -195,14 +204,46 @@ Content-Type: application/json
 }
 ```
 
-The endpoint currently returns a standard JSON response. Native SSE streaming is a roadmap item.
+#### Streaming
+
+Send `"stream": true` to get Server-Sent Events instead:
+
+```text
+event: token
+data: {"text":"Agent "}
+
+event: token
+data: {"text":"response text"}
+
+event: done
+data: {"session_id":"user-123-session-1","response":"Agent response text","run_id":"run_...","usage":{"input_tokens":142,"output_tokens":87}}
+```
+
+`done` has the same body as the JSON response. If the run fails, the stream ends with an `error` event instead, carrying the error envelope below. A turn is saved only when it completes, so a failed or disconnected run leaves the session unchanged.
+
+If the model writes text before calling a tool, that text is streamed too. Treat `done.response` as the final answer.
+
+### Errors
+
+Every error has the same shape. `details` is set for `VALIDATION_ERROR` only.
+
+```json
+{
+  "code": "VALIDATION_ERROR",
+  "message": "The request is invalid. See details.",
+  "request_id": "3f2a1b4c5d6e7f80",
+  "details": [{ "field": "body.session_id", "message": "Field required" }]
+}
+```
 
 ### Get session history
 
 ```http
-GET /v1/agent/sessions/{session_id}
+GET /v1/agent/sessions/{session_id}?limit=100
 Authorization: Bearer <api-key>
 ```
+
+Returns the most recent messages, oldest first. `limit` is at most 500. For older messages, repeat the request with `before` set to the returned `next_before`, until that is `null`.
 
 ### Create an API key
 
@@ -220,6 +261,15 @@ Content-Type: application/json
 
 The plaintext key is returned once. Store it securely; it cannot be recovered.
 
+`tenant_id` defaults to the caller's own tenant. Admin keys in the `OPERATOR_TENANT_ID` tenant (`default`) are operators: they create and revoke keys for any tenant. Admin keys in other tenants only manage their own.
+
+### List API keys
+
+```http
+GET /v1/keys
+Authorization: Bearer <admin-key>
+```
+
 ### Revoke an API key
 
 ```http
@@ -231,7 +281,8 @@ Authorization: Bearer <admin-key>
 
 ```http
 GET /health            # Public liveness probe
-GET /health/detailed   # Authenticated database + graph readiness probe
+GET /health/ready      # Public readiness probe, 503 when not ready
+GET /health/detailed   # Status per dependency, needs an API key
 ```
 
 ## Database schema
@@ -249,15 +300,11 @@ agent_sessions (
 )
 
 agent_messages (
-  id, session_id, role, content, metadata, created_at
+  id, session_id, tenant_id, role, content, metadata, created_at, seq
 )
 ```
 
-The initial migration also enables the pgvector extension. Add the document schema that fits your product when you are ready:
-
-```bash
-alembic revision -m "add_documents_table"
-```
+The initial migration also enables the pgvector extension. See [Add document retrieval](#add-document-retrieval) for the document table.
 
 ## Design decisions
 
@@ -277,9 +324,9 @@ Bearer keys work for service-to-service and early product use cases. The middlew
 
 LangGraph makes state, conditional branches, and tool cycles visible. This starter persists conversation history in its service layer; it does not claim to configure a LangGraph checkpointer for you.
 
-### Request-response before streaming
+### One endpoint for JSON and streaming
 
-A synchronous JSON contract is easier to integrate, test, and operate. Add SSE when the product experience requires it rather than maintaining two response paths from day one.
+Both modes run the same graph and save the same data. JSON stays the default because it is easier to integrate and test.
 
 ### Migrations, never startup schema mutation
 
@@ -301,11 +348,22 @@ POSTGRES_HOST=localhost
 POSTGRES_PORT=5432
 POSTGRES_DB=agentdb
 POSTGRES_USER=agent
-DATABASE_POOL_SIZE=10
+# DATABASE_URL=postgresql://...  # Overrides POSTGRES_*, for the app and migrations
+DATABASE_POOL_SIZE=10            # Per worker process
+DATABASE_POOL_TIMEOUT=10         # Seconds to wait for a free connection
 
 # Models
 LLM_MODEL=gpt-4o-mini
+LLM_TIMEOUT=60                   # Seconds per model call
+# OPENAI_BASE_URL=http://localhost:11434/v1   # Any OpenAI-compatible server
 EMBEDDING_MODEL=text-embedding-3-small
+
+# Limits
+AGENT_RECURSION_LIMIT=25        # Graph steps per run
+AGENT_HISTORY_LIMIT=50          # Most recent messages sent to the model
+
+# Auth
+OPERATOR_TENANT_ID=default      # Its admin keys manage every tenant
 
 # Optional integrations
 TAVILY_API_KEY=                 # Enables the web_search tool
@@ -313,7 +371,7 @@ TAVILY_API_KEY=                 # Enables the web_search tool
 # Application
 APP_ENV=development             # development | production
 LOG_LEVEL=INFO
-LOG_FORMAT=text                 # text | json
+LOG_FORMAT=text                 # text | json (default when unset)
 ```
 
 ## Common extensions
@@ -325,6 +383,25 @@ Decorate a function with `@tool` in `app/graph/tools.py`, then add it to `TOOLS`
 ### Add a graph node
 
 Implement the node in `app/graph/nodes.py`, register it in `app/graph/graph.py`, then connect it with a direct or conditional edge.
+
+### Add document retrieval
+
+The agent looks up context in a `documents` table before each answer, and skips the step while the table does not exist. To enable it, run `alembic revision -m "add_documents_table"` and create the table in the migration:
+
+```python
+op.execute("""
+    CREATE TABLE documents (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        tenant_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        content TEXT NOT NULL,
+        embedding vector(1536) NOT NULL  -- the size EMBEDDING_MODEL produces
+    )
+""")
+op.execute("CREATE INDEX documents_embedding_idx ON documents USING hnsw (embedding vector_cosine_ops)")
+```
+
+Fill it with chunks embedded by the same model. Results are always filtered by the caller's tenant.
 
 ### Add a database table
 
@@ -346,8 +423,9 @@ The included Dockerfile runs Gunicorn with Uvicorn workers. Before a real deploy
 
 - run `alembic upgrade head` as a pre-deploy step;
 - set `APP_ENV=production` to disable interactive API docs;
+- point liveness probes at `/health` and readiness probes at `/health/ready`;
 - put the service behind TLS and a trusted reverse proxy;
-- choose worker count from actual memory and latency measurements;
+- set the worker count with `WEB_CONCURRENCY`, and keep workers × `DATABASE_POOL_SIZE` below the PostgreSQL connection limit;
 - replace or extend the auth layer for your product's identity model;
 - add rate limiting, tracing, backups, and secret management appropriate to your environment.
 
@@ -360,9 +438,8 @@ gunicorn app.main:app \
 
 ## Roadmap
 
-- Native Server-Sent Events streaming
 - Optional LangGraph PostgreSQL checkpointer
-- Pluggable model-provider adapters
+- Adapters for model providers without an OpenAI-compatible API
 - First-party tracing and evaluation hooks
 - Deployment recipes for common cloud platforms
 
