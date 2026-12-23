@@ -1,92 +1,114 @@
 # EXTENSION POINT: Replace or extend API key validation here.
-# To add OAuth: implement token verification in _validate_bearer_token()
-# and set the same request.state fields so downstream routes work unchanged.
-# To add JWT: decode and verify here, populate request.state.tenant_id from claims.
+# To add OAuth or JWT: verify the token in AuthMiddleware.dispatch() where validate_key() is
+# called, and return a ValidatedKey. Everything downstream only reads request.state.
 
-import json
+import asyncio
+import logging
+from typing import Annotated
 
-from fastapi import Request, Response
+import psycopg2
+from fastapi import Depends, HTTPException, Request, Response
+from fastapi.security import HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse
 
+from app.config import config
+from app.db.connection import PoolTimeoutError
 from app.models.responses import ErrorResponse
-from app.services.api_key_service import api_key_service
+from app.services.api_key_service import ValidatedKey, api_key_service
 
-# Routes that bypass authentication entirely
+logger = logging.getLogger(__name__)
+
+# Routes that bypass authentication entirely. Anything not listed here needs a key.
 _PUBLIC_ROUTES: set[tuple[str, str]] = {
     ("GET", "/health"),
+    ("HEAD", "/health"),
+    ("GET", "/health/ready"),
+    ("HEAD", "/health/ready"),
     ("GET", "/docs"),
     ("GET", "/openapi.json"),
     ("GET", "/redoc"),
 }
 
-# Routes that require admin role (checked after auth passes)
-_ADMIN_ROUTES: set[tuple[str, str]] = {
-    ("POST", "/v1/keys"),
-}
+# Documentation only: adds the "Authorize" button to /docs. AuthMiddleware does the checking.
+bearer_scheme = HTTPBearer(auto_error=False, description="API key from `make create-key`")
 
 
-def _is_admin_route(method: str, path: str) -> bool:
-    if (method, path) in _ADMIN_ROUTES:
-        return True
-    # DELETE /v1/keys/{id}
-    if method == "DELETE" and path.startswith("/v1/keys/"):
-        return True
-    return False
+def _route_path(request: Request) -> str:
+    """Request path without the prefix added by `uvicorn --root-path`."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return request.url.path.removeprefix(root_path) if root_path else request.url.path
+
+
+def _error(request: Request, status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content=ErrorResponse(
+            code=code,
+            message=message,
+            request_id=getattr(request.state, "request_id", None),
+        ).model_dump(),
+        headers={"WWW-Authenticate": "Bearer"} if status_code == 401 else None,
+    )
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        method = request.method
-        path = request.url.path
-
-        # Skip auth for public routes
-        if (method, path) in _PUBLIC_ROUTES:
+        if (request.method, _route_path(request)) in _PUBLIC_ROUTES:
             return await call_next(request)
 
-        # Extract Bearer token
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            return JSONResponse(
-                status_code=401,
-                content=json.loads(
-                    ErrorResponse(
-                        code="MISSING_API_KEY",
-                        message="Authorization header with Bearer token is required.",
-                    ).model_dump_json()
-                ),
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        token = token.strip()
+        if scheme.lower() != "bearer" or not token:
+            return _error(
+                request,
+                401,
+                "MISSING_API_KEY",
+                "Authorization header with Bearer token is required.",
             )
 
-        token = auth_header[len("Bearer "):]
-        validated = api_key_service.validate_key(token)
+        try:
+            validated = await asyncio.to_thread(api_key_service.validate_key, token)
+        except (psycopg2.OperationalError, PoolTimeoutError):
+            logger.exception("auth_database_unavailable")
+            return _error(
+                request, 503, "DATABASE_UNAVAILABLE", "The database is unavailable. Try again."
+            )
 
         if validated is None:
-            return JSONResponse(
-                status_code=401,
-                content=json.loads(
-                    ErrorResponse(
-                        code="INVALID_API_KEY",
-                        message="The provided API key is invalid or has been revoked.",
-                    ).model_dump_json()
-                ),
+            return _error(
+                request,
+                401,
+                "INVALID_API_KEY",
+                "The provided API key is invalid or has been revoked.",
             )
 
         # Attach auth info to request state for downstream use
         request.state.api_key = validated
         request.state.tenant_id = validated.tenant_id
-
-        # Admin-only routes
-        if _is_admin_route(method, path) and validated.role != "admin":
-            return JSONResponse(
-                status_code=403,
-                content=json.loads(
-                    ErrorResponse(
-                        code="INSUFFICIENT_PERMISSIONS",
-                        message="This endpoint requires admin role.",
-                    ).model_dump_json()
-                ),
-            )
-
         return await call_next(request)
+
+
+def require_admin(request: Request) -> ValidatedKey:
+    """FastAPI dependency: the caller's key, or 403 if it is not an admin key."""
+    key: ValidatedKey = request.state.api_key
+    if key.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail=ErrorResponse(
+                code="INSUFFICIENT_PERMISSIONS",
+                message="This endpoint requires admin role.",
+                request_id=getattr(request.state, "request_id", None),
+            ).model_dump(),
+        )
+    return key
+
+
+def is_operator(key: ValidatedKey) -> bool:
+    """Whether an admin key may manage tenants other than its own."""
+    return key.role == "admin" and key.tenant_id == config.operator_tenant_id
+
+
+AdminKey = Annotated[ValidatedKey, Depends(require_admin)]

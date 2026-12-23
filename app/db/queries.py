@@ -22,12 +22,19 @@ GET_API_KEY_BY_LOOKUP_HASH = """
     WHERE lookup_hash = %(lookup_hash)s AND revoked_at IS NULL
 """
 
+# Written at most once a minute per key, so reads do not become a write per request.
 UPDATE_API_KEY_LAST_USED = """
-    UPDATE api_keys SET last_used_at = NOW() WHERE id = %(id)s
+    UPDATE api_keys SET last_used_at = NOW()
+    WHERE id = %(id)s
+      AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '1 minute')
 """
 
+# tenant_id NULL means "any tenant" and is reserved for operators.
 REVOKE_API_KEY = """
-    UPDATE api_keys SET revoked_at = NOW() WHERE id = %(id)s AND revoked_at IS NULL
+    UPDATE api_keys SET revoked_at = NOW()
+    WHERE id = %(id)s
+      AND revoked_at IS NULL
+      AND (%(tenant_id)s::text IS NULL OR tenant_id = %(tenant_id)s)
     RETURNING id
 """
 
@@ -40,37 +47,66 @@ LIST_API_KEYS = """
 
 # ─── Sessions ─────────────────────────────────────────────────────────────────
 
-CREATE_SESSION = """
+# Creates the session on its first turn. Also locks the row until commit, so two concurrent
+# turns in one session cannot interleave their messages.
+RECORD_SESSION_TURN = """
     INSERT INTO agent_sessions (
         id, session_id, tenant_id, created_at, last_active_at, message_count
     )
-    VALUES (%(id)s, %(session_id)s, %(tenant_id)s, NOW(), NOW(), 0)
-    ON CONFLICT (session_id, tenant_id) DO UPDATE SET last_active_at = NOW()
-    RETURNING id, session_id, created_at, last_active_at, message_count
+    VALUES (%(id)s, %(session_id)s, %(tenant_id)s, NOW(), NOW(), %(new_messages)s)
+    ON CONFLICT (session_id, tenant_id) DO UPDATE
+    SET last_active_at = NOW(),
+        message_count = agent_sessions.message_count + EXCLUDED.message_count
 """
 
 GET_SESSION = """
-    SELECT id, session_id, tenant_id, created_at, last_active_at, message_count
+    SELECT message_count, created_at, last_active_at
     FROM agent_sessions
     WHERE session_id = %(session_id)s AND tenant_id = %(tenant_id)s
 """
 
 # ─── Messages ─────────────────────────────────────────────────────────────────
+# session_id is chosen by the client, so it is only unique within a tenant.
+# Every query on this table must filter by tenant_id as well.
 
 INSERT_MESSAGE = """
-    INSERT INTO agent_messages (id, session_id, role, content, metadata, created_at)
-    VALUES (%(id)s, %(session_id)s, %(role)s, %(content)s, %(metadata)s, NOW())
+    INSERT INTO agent_messages (id, session_id, tenant_id, role, content, metadata, created_at)
+    VALUES (
+        %(id)s, %(session_id)s, %(tenant_id)s, %(role)s, %(content)s, %(metadata)s,
+        clock_timestamp()
+    )
 """
 
+# Both queries return the newest messages first, so LIMIT keeps the end of the conversation.
+# The caller reverses them.
+
+# before is the seq of the oldest message on the previous page, or NULL for the first page.
 GET_SESSION_MESSAGES = """
-    SELECT id, session_id, role, content, metadata, created_at
+    SELECT seq, role, content, created_at
     FROM agent_messages
-    WHERE session_id = %(session_id)s
-    ORDER BY created_at ASC
+    WHERE session_id = %(session_id)s AND tenant_id = %(tenant_id)s
+      AND (%(before)s::bigint IS NULL OR seq < %(before)s)
+    ORDER BY seq DESC
+    LIMIT %(limit)s
 """
 
-INCREMENT_SESSION_MESSAGE_COUNT = """
-    UPDATE agent_sessions
-    SET message_count = message_count + 1, last_active_at = NOW()
-    WHERE session_id = %(session_id)s
+GET_RECENT_SESSION_MESSAGES = """
+    SELECT role, content
+    FROM agent_messages
+    WHERE session_id = %(session_id)s AND tenant_id = %(tenant_id)s
+    ORDER BY seq DESC
+    LIMIT %(limit)s
+"""
+
+# ─── Documents ────────────────────────────────────────────────────────────────
+# The starter ships no documents table. See "Add document retrieval" in the README.
+
+DOCUMENTS_TABLE_EXISTS = "SELECT to_regclass('documents') IS NOT NULL"
+
+SEARCH_DOCUMENTS = """
+    SELECT content, source
+    FROM documents
+    WHERE tenant_id = %(tenant_id)s
+    ORDER BY embedding <=> %(embedding)s::vector
+    LIMIT %(top_k)s
 """

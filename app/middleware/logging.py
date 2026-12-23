@@ -61,7 +61,7 @@ class _JsonFormatter(logging.Formatter):
         if record.exc_info:
             payload["exc_info"] = self.formatException(record.exc_info)
 
-        return json.dumps(payload)
+        return json.dumps(payload, default=str)
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):
@@ -74,23 +74,22 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
 
         start = time.monotonic()
-        response = await call_next(request)
-        duration_ms = int((time.monotonic() - start) * 1000)
-
-        response.headers["X-Request-ID"] = request_id
-
-        tenant_id = getattr(request.state, "tenant_id", None)
-
-        logging.getLogger("app.access").info(
-            "http_request",
-            extra={
-                "request_id": request_id,
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": response.status_code,
-                "duration_ms": duration_ms,
-                "tenant_id": tenant_id,
-            },
-        )
-
-        return response
+        status_code = 500  # Reported if the handler raises
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            # For streamed responses this is the time to the first byte.
+            logging.getLogger("app.access").info(
+                "http_request",
+                extra={
+                    "request_id": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": status_code,
+                    "duration_ms": int((time.monotonic() - start) * 1000),
+                    "tenant_id": getattr(request.state, "tenant_id", None),
+                },
+            )

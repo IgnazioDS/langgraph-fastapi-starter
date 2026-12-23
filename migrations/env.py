@@ -1,28 +1,25 @@
-import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool
+
+from app.config import config as app_config
 
 # Alembic Config object — provides access to alembic.ini values
 config = context.config
 
 # Set up Python logging from alembic.ini
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# Override the sqlalchemy.url with DATABASE_URL env var if set
-# This allows alembic to run against any database without editing alembic.ini
-database_url = os.environ.get("DATABASE_URL")
-if database_url:
-    config.set_main_option("sqlalchemy.url", database_url)
+# Same settings as the app (.env, POSTGRES_*, DATABASE_URL), so the two can never disagree.
+DATABASE_URL = app_config.sqlalchemy_url
 
 
 def run_migrations_offline() -> None:
     """Run migrations without a database connection (generates SQL script)."""
-    url = config.get_main_option("sqlalchemy.url")
     context.configure(
-        url=url,
+        url=DATABASE_URL,
         target_metadata=None,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -33,11 +30,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations with a live database connection."""
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    connectable = create_engine(DATABASE_URL, poolclass=pool.NullPool)
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=None)
         with context.begin_transaction():

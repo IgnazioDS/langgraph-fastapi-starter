@@ -16,7 +16,7 @@ from app.db.queries import (
 from app.models.responses import ApiKeyCreatedResponse, ApiKeyResponse
 
 
-@dataclass
+@dataclass(frozen=True)
 class ValidatedKey:
     """Minimal representation of a validated API key for use in request state."""
 
@@ -106,11 +106,14 @@ class ApiKeyService:
             role=role,
         )
 
-    def revoke_key(self, key_id: str, tenant_id: str) -> bool:
-        """Revoke a key by UUID. Returns True if revoked, False if not found or already revoked."""
+    def revoke_key(self, key_id: str, tenant_id: str | None) -> bool:
+        """Revoke a key by UUID. Returns True if revoked, False if not found or already revoked.
+
+        Only finds keys that belong to tenant_id. Pass None to search every tenant.
+        """
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute(REVOKE_API_KEY, {"id": key_id})
+                cur.execute(REVOKE_API_KEY, {"id": key_id, "tenant_id": tenant_id})
                 row = cur.fetchone()
         return row is not None
 
