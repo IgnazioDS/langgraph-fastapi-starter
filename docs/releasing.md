@@ -1,35 +1,34 @@
 # Releasing
 
-This repository is versioned manually on purpose. The goal is a simple release
-path that keeps source, tags, and release notes in sync without introducing a
-second layer of automation.
+Versions are bumped by hand. Pushing a tag builds the package and publishes the GitHub
+release.
 
-## Release Checklist
+## Release checklist
 
-1. Run `make lint`, `make typecheck`, and `make test`.
-2. Confirm `README.md` and docs match the current setup flow.
-3. Bump the version in `pyproject.toml` and `app/main.py` if behavior changed.
-4. Commit the release changes.
-5. Create a tag such as `v0.2.0`.
-6. Push the branch and tag to GitHub.
+1. Set the version in `app/__init__.py`. `pyproject.toml` reads it from there.
+2. Add a `## X.Y.Z - YYYY-MM-DD` section to `CHANGELOG.md`. It becomes the release notes, so
+   put upgrade steps and breaking changes in it.
+3. Run `make check`, and confirm `README.md` and the docs match the current behavior.
+4. Merge the change into `main` and wait for CI to pass there.
+5. Tag that commit and push only the tag:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git switch main
+git pull --ff-only
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin vX.Y.Z
 ```
 
-## What Happens On Tag Push
+## What happens on tag push
 
-The `Release` GitHub Actions workflow:
+The `Release` workflow:
 
+- stops if the tag does not match `app/__init__.py`, or the changelog has no section for it
 - builds the source distribution and wheel
-- creates a GitHub release for the tag
-- attaches the built artifacts to the release
+- creates the GitHub release with the changelog section as its notes, and attaches both files
 
-## Versioning Guidance
+## Choosing a version
 
-Use pragmatic semver:
-
-- patch: docs fixes, small bug fixes, non-breaking maintenance
-- minor: new starter capabilities or meaningful extension points
-- major: breaking API or setup changes
+- patch: bug fixes, documentation, and maintenance that need no action from users
+- minor: new capabilities, and before 1.0 also breaking changes
+- major: breaking API, schema, or setup changes after 1.0

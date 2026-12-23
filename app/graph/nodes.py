@@ -1,6 +1,6 @@
 # EXTENSION POINT: Add your agent's steps here as node functions.
 # A node function takes AgentState and returns a dict of state updates.
-# Register your node in graph.py with graph_builder.add_node("name", function).
+# Register your node in graph.py with builder.add_node("name", function).
 #
 # Example:
 # def validate_input(state: AgentState) -> dict:
@@ -15,47 +15,29 @@ from langchain_openai import ChatOpenAI
 
 from app.config import config
 from app.graph.state import AgentState
-from app.graph.tools import TOOLS, retrieve_documents
+from app.graph.tools import TOOLS, search_documents
 
 logger = logging.getLogger(__name__)
 
 
 def retrieve_context(state: AgentState) -> dict[str, list[str]]:
-    """Retrieve relevant document chunks based on the latest user message.
+    """Look up documents for the latest user message, before the first model call.
 
-    Runs before the model call so retrieved context can be injected as a system message.
-    Calls retrieve_documents directly (not via LLM tool call).
+    Best effort: if retrieval fails, the agent still answers, just without context.
     """
     messages = state["messages"]
-    if not messages:
+    query = str(messages[-1].text).strip() if messages else ""
+    if not query:
         return {"context": []}
 
-    # Use the last user message as the retrieval query
-    last_message = messages[-1]
-    query = str(last_message.content) if last_message.content else ""
-
-    if not query.strip():
+    try:
+        return {"context": search_documents(query, state["tenant_id"])}
+    except Exception:
+        logger.exception("retrieve_context_failed", extra={"run_id": state["run_id"]})
         return {"context": []}
 
-    result = retrieve_documents.invoke({"query": query, "top_k": 5})
-    logger.debug(
-        "context_retrieved",
-        extra={
-            "session_id": state.get("session_id", ""),
-            "query": query[:100],
-            "result_length": len(result),
-        },
-    )
 
-    # If retrieval returned a real result (not the "no documents" message), store it
-    no_docs_msg = "No documents are indexed"
-    if no_docs_msg in result:
-        return {"context": []}
-
-    return {"context": [result]}
-
-
-def call_model(state: AgentState) -> dict[str, list[BaseMessage] | int]:
+async def call_model(state: AgentState) -> dict[str, list[BaseMessage] | int]:
     """Invoke the LLM with the current message history and any retrieved context.
 
     Binds all tools to the model so it can emit tool calls.
@@ -64,6 +46,9 @@ def call_model(state: AgentState) -> dict[str, list[BaseMessage] | int]:
     llm = ChatOpenAI(
         model=config.llm_model,
         api_key=config.openai_api_key,  # type: ignore[arg-type]
+        base_url=config.openai_base_url,
+        timeout=config.llm_timeout,
+        stream_usage=True,  # Report token usage for streamed responses too
     ).bind_tools(TOOLS)
 
     messages = list(state["messages"])
@@ -80,17 +65,13 @@ def call_model(state: AgentState) -> dict[str, list[BaseMessage] | int]:
         )
         messages = [system_msg, *messages]
 
-    response = llm.invoke(messages)
+    response = await llm.ainvoke(messages)
 
-    # Extract token usage from response metadata
-    usage_metadata = getattr(response, "usage_metadata", None) or {}
-    input_tokens = int(usage_metadata.get("input_tokens", 0))
-    output_tokens = int(usage_metadata.get("output_tokens", 0))
-
+    usage = response.usage_metadata
     return {
         "messages": [response],
-        "input_tokens": state.get("input_tokens", 0) + input_tokens,
-        "output_tokens": state.get("output_tokens", 0) + output_tokens,
+        "input_tokens": state["input_tokens"] + (usage["input_tokens"] if usage else 0),
+        "output_tokens": state["output_tokens"] + (usage["output_tokens"] if usage else 0),
     }
 
 

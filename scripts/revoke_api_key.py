@@ -10,13 +10,14 @@ Usage:
 import argparse
 import os
 import sys
+from uuid import UUID
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Revoke an API key by UUID")
-    parser.add_argument("--id", required=True, help="UUID of the key to revoke")
+    parser.add_argument("--id", type=UUID, required=True, help="UUID of the key to revoke")
     parser.add_argument(
         "--yes", action="store_true", help="Skip confirmation prompt"
     )
@@ -34,7 +35,7 @@ def main() -> int:
 
         init_pool()
         service = ApiKeyService()
-        revoked = service.revoke_key(args.id, tenant_id="default")
+        revoked = service.revoke_key(str(args.id), tenant_id=None)
         close_pool()
 
         if revoked:

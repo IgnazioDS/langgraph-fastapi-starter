@@ -26,9 +26,12 @@ def main() -> int:
     parser.add_argument(
         "--tenant-id",
         default="default",
-        help="Tenant identifier (default: default)",
+        help="Tenant identifier (default: default). Admin keys in OPERATOR_TENANT_ID, which is "
+        "also 'default' unless changed, manage the keys of every tenant.",
     )
     args = parser.parse_args()
+    if not args.name.strip():
+        parser.error("--name must not be empty")
 
     try:
         from app.db.connection import close_pool, init_pool

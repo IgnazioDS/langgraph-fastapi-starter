@@ -1,29 +1,31 @@
-FROM python:3.11-slim AS base
+FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+# Exactly the versions in uv.lock, without the project itself, so this layer is cached
+# until a dependency changes.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-install-project --extra prod
 
+FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-FROM base AS builder
-COPY pyproject.toml .
-RUN pip install --upgrade pip && pip install -e ".[prod]"
-
-FROM base AS production
-COPY --from=builder /usr/local/lib/python3.11 /usr/local/lib/python3.11
-COPY --from=builder /usr/local/bin /usr/local/bin
+    PYTHONPATH=/app \
+    PATH="/app/.venv/bin:$PATH" \
+    WEB_CONCURRENCY=4
+RUN useradd --system --uid 10001 --no-create-home app
+COPY --from=builder /app/.venv .venv
 COPY . .
+USER app
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD python scripts/health_check.py
+    CMD ["python", "scripts/health_check.py"]
 
 EXPOSE 8000
+# Gunicorn reads the worker count from WEB_CONCURRENCY.
 CMD ["gunicorn", "app.main:app", \
-     "--workers", "4", \
+     "--no-control-socket", \
      "--worker-class", "uvicorn.workers.UvicornWorker", \
      "--bind", "0.0.0.0:8000", \
      "--access-logfile", "-", \

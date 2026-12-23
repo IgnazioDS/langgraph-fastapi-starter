@@ -13,8 +13,8 @@ cp .env.example .env
 # - set OPENAI_API_KEY
 # - set POSTGRES_PASSWORD
 
-make up
 make install
+make up
 make migrate
 make create-key NAME="local-dev" ROLE="admin"
 make dev
@@ -118,9 +118,7 @@ What you should validate immediately:
 Use the built-in quality gates before you trust the customization:
 
 ```bash
-make lint
-make typecheck
-make test
+make check   # lint, type check, and tests
 ```
 
 If you changed graph behavior, pay special attention to:
@@ -139,6 +137,6 @@ After the first successful run, most teams extend the starter in this order:
 2. Add a domain-specific system prompt and response contract.
 3. Add one migration for your first real data table.
 4. Add tests for the new graph path before adding more branches.
-5. Decide whether you need streaming, multi-tenant auth, or background jobs.
+5. Decide whether you need background jobs or a different identity provider.
 
 If you can customize those four graph files, run a request, and pass the test suite, you are no longer evaluating the starter. You are building on top of it.

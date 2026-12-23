@@ -1,111 +1,147 @@
 """Test configuration and shared fixtures.
 
-Tests require a running PostgreSQL instance. Set TEST_DATABASE_URL or ensure
-the default connection (localhost:5432/agentdb_test) is available.
-
-Run: make test (after make up and make migrate)
+Tests need a running PostgreSQL server (`make up`), and never touch your development data:
+they create and migrate a separate database. By default that is POSTGRES_DB plus "_test" on
+the configured server. Set TEST_DATABASE_URL to use a different one.
 """
 
 import os
-from collections.abc import AsyncGenerator, Generator
-from unittest.mock import MagicMock, patch
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit, urlunsplit
 
-import pytest
-from httpx import ASGITransport, AsyncClient
-
-# Use a separate test database if TEST_DATABASE_URL is set,
-# otherwise fall back to the configured database.
-TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
-if TEST_DATABASE_URL:
-    os.environ["DATABASE_URL"] = TEST_DATABASE_URL
-
-# Ensure required settings exist before test modules import app code.
+# Required settings must exist before app modules are imported.
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-not-real")
 os.environ.setdefault("POSTGRES_PASSWORD", "localdev")
 
+import psycopg2
+import pytest
+from alembic import command
+from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
+from langchain_core.language_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from psycopg2 import sql
 
-@pytest.fixture(scope="session")
-def _patch_config() -> Generator[None, None, None]:
-    """Ensure required env vars are present for tests."""
-    env_defaults = {
-        "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", "sk-test-not-real"),
-        "POSTGRES_PASSWORD": os.environ.get("POSTGRES_PASSWORD", "localdev"),
-    }
-    with patch.dict(os.environ, env_defaults, clear=False):
-        yield
+from app.config import config
+from app.db.connection import close_pool, init_pool
+from app.graph.graph import init_graph
+from app.main import create_app
+from app.services.api_key_service import ApiKeyService
+
+PROJECT_ROOT = Path(__file__).parent.parent
+TEST_USAGE = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+
+HeaderFactory = Callable[..., dict[str, str]]
 
 
-@pytest.fixture(scope="session")
-def _app_runtime(_patch_config: None) -> Generator[None, None, None]:
-    """Initialize shared app resources needed by tests."""
-    from app.db.connection import close_pool, init_pool
-    from app.graph.graph import init_graph
+def _test_database_url() -> str:
+    explicit = os.environ.get("TEST_DATABASE_URL")
+    if explicit:
+        return explicit
+    url = urlsplit(config.database_url)
+    name = url.path if url.path.endswith("_test") else f"{url.path}_test"
+    return urlunsplit(url._replace(path=name))
 
+
+def create_database(url: str) -> None:
+    """Create the database the URL points to, unless it exists."""
+    parts = urlsplit(url)
+    name = parts.path.lstrip("/")
+    conn = psycopg2.connect(urlunsplit(parts._replace(path="/postgres")))
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,))
+            if cur.fetchone() is None:
+                cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    finally:
+        conn.close()
+
+
+def alembic_config() -> Config:
+    return Config(str(PROJECT_ROOT / "alembic.ini"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _app_runtime() -> Iterator[None]:
+    """Point the app at a migrated test database and initialize its shared resources."""
+    config.database_url_override = _test_database_url()
+    create_database(config.database_url)
+    command.upgrade(alembic_config(), "head")
     init_pool()
     init_graph()
     yield
     close_pool()
 
 
+@pytest.fixture(autouse=True)
+def _clean_tables() -> None:
+    """Start every test with empty tables."""
+    conn = psycopg2.connect(config.database_url)
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE api_keys, agent_sessions, agent_messages")
+    finally:
+        conn.close()
+
+
 @pytest.fixture(scope="session")
 async def client(_app_runtime: None) -> AsyncGenerator[AsyncClient, None]:
-    """Session-scoped async HTTP client wired to the FastAPI app."""
-    from app.main import create_app
-
-    application = create_app()
-    async with AsyncClient(
-        transport=ASGITransport(app=application), base_url="http://test"
-    ) as ac:
+    """Async HTTP client wired to the FastAPI app."""
+    transport = ASGITransport(app=create_app(), raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
 
 @pytest.fixture
-async def admin_key(client: AsyncClient, _app_runtime: None) -> str:
-    """Create a fresh admin key for a test and return the plaintext."""
-    # Bootstrap: we need one key to create more keys.
-    # For the first key, call the service directly (bypasses auth middleware).
-    from app.services.api_key_service import ApiKeyService
+def auth_header() -> HeaderFactory:
+    """Create a key directly in the database and return its Authorization header."""
 
-    service = ApiKeyService()
-    plaintext, _ = service.create_key(
-        name="test-admin", role="admin", tenant_id="default"
-    )
-    return plaintext
+    def create(role: str = "user", tenant_id: str = "default") -> dict[str, str]:
+        plaintext, _ = ApiKeyService().create_key(f"test-{role}", role, tenant_id)
+        return {"Authorization": f"Bearer {plaintext}"}
+
+    return create
 
 
 @pytest.fixture
-def admin_key_header(admin_key: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {admin_key}"}
+def admin_key_header(auth_header: HeaderFactory) -> dict[str, str]:
+    return auth_header("admin")
 
 
 @pytest.fixture
-async def user_key(client: AsyncClient, admin_key_header: dict[str, str]) -> str:
-    """Create a fresh user key via the API and return the plaintext."""
-    resp = await client.post(
-        "/v1/keys",
-        json={"name": "test-user", "role": "user"},
-        headers=admin_key_header,
-    )
-    assert resp.status_code == 201
-    return str(resp.json()["key"])
+def user_key_header(auth_header: HeaderFactory) -> dict[str, str]:
+    return auth_header("user")
+
+
+class FakeLLM:
+    """Stands in for ChatOpenAI. Replies from `replies` in order and records its prompts."""
+
+    def __init__(self) -> None:
+        self.replies: list[AIMessage | Exception] = []
+        self.prompts: list[list[BaseMessage]] = []
+
+    def reply(self, content: str = "Mocked reply.", **kwargs: object) -> None:
+        self.replies.append(AIMessage(content=content, usage_metadata=TEST_USAGE, **kwargs))
+
+    def bind_tools(self, _tools: object) -> "FakeLLM":
+        return self
+
+    async def ainvoke(self, messages: list[BaseMessage]) -> BaseMessage:
+        self.prompts.append(messages)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        # A real chat model, so LangGraph sees the same streaming callbacks as in production.
+        streamed = await GenericFakeChatModel(messages=iter([reply])).ainvoke(messages)
+        # It drops tool calls when streaming, so return the scripted reply under the same ID.
+        return reply.model_copy(update={"id": streamed.id})
 
 
 @pytest.fixture
-def user_key_header(user_key: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {user_key}"}
-
-
-@pytest.fixture
-def mock_openai() -> Generator[MagicMock, None, None]:
-    """Patch ChatOpenAI so tests don't make real LLM calls."""
-    from langchain_core.messages import AIMessage
-
-    mock_response = AIMessage(content="Mocked agent response for testing.")
-    mock_response.usage_metadata = {"input_tokens": 10, "output_tokens": 5}
-
-    mock_llm = MagicMock()
-    mock_llm.bind_tools.return_value = mock_llm
-    mock_llm.invoke.return_value = mock_response
-
-    with patch("app.graph.nodes.ChatOpenAI", return_value=mock_llm):
-        yield mock_llm
+def llm() -> Generator[FakeLLM, None, None]:
+    fake = FakeLLM()
+    with patch("app.graph.nodes.ChatOpenAI", return_value=fake):
+        yield fake

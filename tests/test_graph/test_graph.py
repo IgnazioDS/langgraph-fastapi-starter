@@ -3,7 +3,7 @@ import pytest
 from app.graph.graph import build_graph, get_graph, init_graph
 
 
-def test_build_graph_compiles_without_error(_patch_config: None) -> None:
+def test_build_graph_compiles_without_error() -> None:
     """build_graph() should return a compiled graph without raising."""
     graph = build_graph()
     assert graph is not None
@@ -22,7 +22,7 @@ def test_get_graph_raises_before_init() -> None:
         graph_module._graph = original
 
 
-def test_init_graph_sets_graph(_patch_config: None) -> None:
+def test_init_graph_sets_graph() -> None:
     import app.graph.graph as graph_module
 
     original = graph_module._graph

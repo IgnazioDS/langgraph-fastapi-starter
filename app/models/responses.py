@@ -46,7 +46,8 @@ class SessionResponse(BaseModel):
     message_count: int
     created_at: datetime
     last_active_at: datetime
-    messages: list[MessageResponse]
+    messages: list[MessageResponse]     # One page, oldest first
+    next_before: int | None             # Pass as ?before= for older messages. None: no more
 
 
 class HealthResponse(BaseModel):
@@ -62,7 +63,21 @@ class DetailedHealthResponse(BaseModel):
     checks: dict[str, str]
 
 
+class ReadinessResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+
+
+class ErrorDetail(BaseModel):
+    field: str        # Dotted path, e.g. body.session_id
+    message: str
+
+
+class StreamToken(BaseModel):
+    text: str
+
+
 class ErrorResponse(BaseModel):
     code: str
     message: str
     request_id: str | None = None
+    details: list[ErrorDetail] | None = None   # Set for VALIDATION_ERROR only

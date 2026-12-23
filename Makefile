@@ -1,7 +1,9 @@
-.PHONY: up down dev build install migrate create-key revoke-key test test-verbose lint typecheck clean format help
+.PHONY: up up-all down dev install migrate create-key revoke-key test test-verbose lint typecheck check clean format help
 
 APP_NAME = langgraph-fastapi-starter
-PYTHON = python3
+# Use the project's virtual environment when there is one, otherwise whatever is on PATH.
+BIN := $(if $(wildcard .venv/bin/python),.venv/bin/,)
+PYTHON := $(BIN)python3
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -9,53 +11,61 @@ help: ## Show available targets
 
 up: ## Start postgres via Docker Compose
 	@echo "→ Starting database..."
-	docker compose up -d
-	@echo "→ Waiting for postgres to be ready..."
-	@sleep 2
-	@docker compose exec postgres pg_isready -U agent -d agentdb || sleep 3
+	docker compose up -d --wait postgres
+
+up-all: ## Build and run everything in Docker: postgres, migrations, API
+	@echo "→ Starting the full stack on http://localhost:8000"
+	docker compose --profile app up -d --build --wait postgres api
 
 down: ## Stop and remove containers
 	@echo "→ Stopping containers..."
-	docker compose down
+	docker compose --profile app down
 
-install: ## Install package in editable mode with dev dependencies
+install: ## Install the locked dependencies into .venv (uses uv if available, else pip)
 	@echo "→ Installing dependencies..."
-	$(PYTHON) -m pip install -e ".[dev]"
+	@if command -v uv >/dev/null; then \
+		uv sync --locked --extra dev; \
+	else \
+		echo "  uv not found: using pip, which ignores uv.lock (https://docs.astral.sh/uv/)"; \
+		python3 -m venv .venv && .venv/bin/python -m pip install -q -e ".[dev]"; \
+	fi
 
 migrate: ## Run database migrations
 	@echo "→ Running migrations..."
-	alembic upgrade head
+	$(BIN)alembic upgrade head
 
 create-key: ## Create an API key. Usage: make create-key NAME="my-key" ROLE="admin"
 	@echo "→ Creating API key..."
-	$(PYTHON) scripts/create_api_key.py --name "$(NAME)" --role "$(or $(ROLE),user)"
+	$(PYTHON) scripts/create_api_key.py --name "$(or $(NAME),local-dev)" --role "$(or $(ROLE),user)"
 
 revoke-key: ## Revoke an API key by ID. Usage: make revoke-key ID="uuid-here"
+	$(if $(ID),,$(error Usage: make revoke-key ID="uuid-here"))
 	@echo "→ Revoking key $(ID)..."
 	$(PYTHON) scripts/revoke_api_key.py --id "$(ID)" --yes
 
 dev: ## Run development server with auto-reload
 	@echo "→ Starting dev server on http://localhost:8000"
-	uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --log-level warning
+	$(BIN)uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --log-level warning
 
-test: ## Run test suite
+test: ## Run test suite with coverage (needs `make up`; uses its own database)
 	@echo "→ Running tests..."
-	pytest -q --tb=short
+	$(BIN)pytest -q --tb=short --cov
 
 test-verbose: ## Run tests with verbose output
-	pytest -v --tb=long
+	$(BIN)pytest -v --tb=long
 
 lint: ## Run ruff linter
-	ruff check app/ tests/ scripts/
+	$(BIN)ruff check app/ tests/ scripts/
 
 typecheck: ## Run mypy type checker
-	mypy app/ --ignore-missing-imports
+	$(BIN)mypy app/
+
+check: lint typecheck test ## Run every check CI runs
 
 clean: ## Remove Python cache files and test artifacts
-	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	find . -name "*.pyc" -delete
+	find . -path ./.venv -prune -o -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	rm -rf .mypy_cache .pytest_cache .ruff_cache
 
 format: ## Auto-fix linting issues
-	ruff check --fix app/ tests/ scripts/
-	ruff format app/ tests/ scripts/
+	$(BIN)ruff check --fix app/ tests/ scripts/
+	$(BIN)ruff format app/ tests/ scripts/

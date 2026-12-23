@@ -43,10 +43,12 @@ git switch -c feat/short-description
 Run the same checks used by CI:
 
 ```bash
-make lint
-make typecheck
-make test
+make check   # lint, type check, and tests
 ```
+
+Tests create and migrate their own database next to the configured one, so your development
+data is never touched. To use a different one, set `TEST_DATABASE_URL` in the shell (it is not
+read from `.env`).
 
 When behavior changes, add or update the smallest relevant tests. Documentation-only
 changes should still keep code samples, filenames, and public endpoints accurate.
