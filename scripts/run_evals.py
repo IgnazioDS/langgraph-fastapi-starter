@@ -33,7 +33,7 @@ class Case(BaseModel):
     expect: list[list[str]]
 
 
-def failures(case: Case, answer: str, context: list[str]) -> list[str]:
+def failures(case: Case, answer: str, retrieved: list[str]) -> list[str]:
     """Reasons the case failed. Empty if it passed."""
     # Models like to write narrow or non-breaking spaces between a number and its unit
     text = " ".join(answer.lower().replace("’", "'").split())
@@ -42,7 +42,7 @@ def failures(case: Case, answer: str, context: list[str]) -> list[str]:
         for group in case.expect
         if not any(_mentions(text, phrase) for phrase in group)
     ]
-    if not any(document.startswith(f"[{case.source}]") for document in context):
+    if not any(f"[{case.source}]" in text.splitlines() for text in retrieved):
         problems.append(f"{case.source} was not retrieved")
     return problems
 
@@ -54,9 +54,10 @@ def _mentions(text: str, phrase: str) -> bool:
 
 async def run(cases: list[Case]) -> int:
     """Run every case, print the results, and return the number that passed."""
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import HumanMessage, ToolMessage
 
     from app.graph.graph import build_graph
+    from app.graph.tools import retrieve_documents
 
     graph = build_graph()
     passed = 0
@@ -73,7 +74,13 @@ async def run(cases: list[Case]) -> int:
             }
         )
         answer = str(result["messages"][-1].text)
-        problems = failures(case, answer, result["context"])
+        # The agent can find a document in the first search or later, with its tool
+        found_by_tool = [
+            str(message.text)
+            for message in result["messages"]
+            if isinstance(message, ToolMessage) and message.name == retrieve_documents.name
+        ]
+        problems = failures(case, answer, [*result["context"], *found_by_tool])
         passed += not problems
         print(f"{'FAIL' if problems else 'PASS'}  {case.question}")
         for problem in problems:

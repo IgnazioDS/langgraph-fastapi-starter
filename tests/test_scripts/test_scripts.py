@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -100,6 +101,26 @@ def test_evals_pass_and_fail(
     llm.reply("€12")
     llm.reply("No idea.")
     assert run(run_evals, "--cases", str(cases), "--min-pass-rate", "0.5") == 0
+
+
+def test_evals_count_documents_found_by_the_tool(
+    run: Run, embeddings: FakeEmbeddings, llm: FakeLLM, tmp_path: Path
+) -> None:
+    case = {"question": "Express?", "source": "shipping.md", "expect": [["€12"]]}
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps([case]))
+    call = {
+        "name": "retrieve_documents",
+        "args": {"query": "what does express delivery cost"},
+        "id": "c1",
+        "type": "tool_call",
+    }
+    with patch("app.graph.nodes.search_documents", return_value=[]):  # The first search misses
+        llm.reply("", tool_calls=[call])
+        llm.reply("€12")
+        assert run(run_evals, "--cases", str(cases)) == 0
+        llm.reply("€12")
+        assert run(run_evals, "--cases", str(cases)) == 1
 
 
 @pytest.mark.parametrize(
