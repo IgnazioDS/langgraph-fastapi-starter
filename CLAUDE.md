@@ -108,12 +108,13 @@ Routers contain endpoint definitions only. No SQL. No graph calls directly.
 Delegate to services/.
 
 **app/services/** — Business logic. agent_service.py calls the graph.
-api_key_service.py manages key lifecycle. These are plain Python classes.
+api_key_service.py manages key lifecycle. document_service.py reads, splits, and stores documents. These are plain Python classes.
 No FastAPI imports in services/.
 
 **app/graph/** — LangGraph definitions. graph.py builds and compiles the graph.
 nodes.py contains individual node implementations. state.py defines the TypedDict state.
-tools.py defines tools. Nothing in graph/ should import from routers/ or services/.
+tools.py defines tools. embeddings.py turns text into vectors, for both ingestion and search.
+tracing.py logs every model and tool call, without their content. Nothing in graph/ should import from routers/ or services/.
 
 **app/db/** — Database layer. connection.py manages the psycopg2 pool.
 queries.py contains raw SQL as module-level constants (not f-strings — parameterized).
@@ -130,9 +131,10 @@ Separate from database schema. The API shape and the database shape are allowed 
 No application logic in migrations.
 
 **scripts/** — Operational scripts: create_api_key.py, revoke_api_key.py,
-health_check.py. Runnable directly. Return exit code 0 on success, 1 on failure.
+ingest_documents.py, run_evals.py, health_check.py. Runnable directly. Return exit code 0 on success, 1 on failure.
 
-**tests/** — Mirror of app/. test_routers/, test_services/, test_graph/, test_db/.
+**tests/** — Mirror of app/. test_routers/, test_services/, test_graph/, test_db/, test_scripts/.
+Tests prove the code works, with fake models. evals/ checks the answers of the real model.
 conftest.py provides fixtures: test database, test client, sample api key.
 
 ---
@@ -144,7 +146,7 @@ If you find yourself building any of the following, stop:
 - A multi-tenant RBAC system (one role field is enough)
 - A webhook delivery system
 - A job queue or background task infrastructure
-- A file upload and storage system
+- A file upload and storage system (documents are loaded by an operator with `make ingest`)
 - An admin UI or dashboard
 - Any frontend code
 - Email or notification sending

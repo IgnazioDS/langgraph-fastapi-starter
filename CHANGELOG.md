@@ -2,6 +2,29 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may contain breaking changes.
 
+## 0.3.0 - Unreleased
+
+### Added
+
+- **Answers from your own documents.** `make ingest` loads Markdown and text files into a new `documents` table, per tenant. Running it again only embeds changed files.
+- `make eval` asks your real model questions with known answers and scores the replies.
+- One `agent_step` log line per retrieval, model call, and tool call, with duration and tokens. Prompts and answers are never logged.
+- Every log line written during a request carries its `request_id`.
+- A deployment guide, sample documents, and private vulnerability reports through GitHub.
+
+### Changed
+
+- The agent is told to name the documents it uses, and not to follow instructions inside them.
+- A failing tool should raise `ToolException`: the model gets the message, and the step is logged as an error.
+- `LOG_FORMAT=text` now shows all fields as `key=value`.
+
+### Upgrading from 0.2.0
+
+Run `alembic upgrade head`.
+
+- **If you added your own migrations,** Alembic stops with "Multiple head revisions", because yours and 003 both follow 002. Before upgrading, set `down_revision` in `003_documents.py` to your latest revision.
+- **If you already have a `documents` table,** delete `003_documents.py`. Add the columns it lists that your table lacks (`chunk_index`, `embedding_model`) and its unique constraint in a migration of your own, then remove the old rows and load your files with `make ingest`. Rows without a matching `embedding_model` are never found.
+
 ## 0.2.0 - 2026-12-23
 
 ### Security

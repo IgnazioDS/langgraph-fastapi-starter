@@ -16,6 +16,7 @@ cp .env.example .env
 make install
 make up
 make migrate
+make ingest
 make create-key NAME="local-dev" ROLE="admin"
 make dev
 ```
@@ -25,6 +26,7 @@ At this point you have:
 - FastAPI running on `http://localhost:8000`
 - PostgreSQL + pgvector running in Docker
 - Alembic-applied schema
+- sample documents the agent can answer from
 - a real API key for protected routes
 
 ## 2. Replace the example agent contract
@@ -119,6 +121,7 @@ Use the built-in quality gates before you trust the customization:
 
 ```bash
 make check   # lint, type check, and tests
+make eval    # answers of your real model
 ```
 
 If you changed graph behavior, pay special attention to:
