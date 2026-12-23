@@ -20,6 +20,10 @@ A lean, open-source, production-shaped Python backend for **LangGraph agents** w
 
 > Built for AI engineers turning a graph prototype into a durable REST API. Keep the backend plumbing, replace four small graph files, and focus on the behavior that makes your agent unique.
 
+<img src="docs/assets/demo.svg" alt="Terminal recording: make ingest loads 10 documents, the agent answers that a zipper repair costs 25 euros and takes about 2 weeks, and make eval passes 10 of 10 questions" width="100%">
+
+<sub>Real output from 0.3.0, with waits shortened. The models are Qwen3.5 2B and the embeddings built into macOS, both running on a laptop and connected through <code>OPENAI_BASE_URL</code>. Answers depend on the models you choose, so check yours with <code>make eval</code>.</sub>
+
 Use it as the starting point for a RAG assistant, internal copilot, support agent, research workflow, or AI SaaS backend.
 
 ## Why this starter exists
@@ -73,11 +77,11 @@ curl -X POST http://localhost:8000/v1/agent/run \
   -H "Content-Type: application/json" \
   -d '{
     "session_id": "demo-1",
-    "message": "Can I return a climbing rope?"
+    "message": "How much is a zipper repair, and how long does it take?"
   }'
 ```
 
-The agent finds the answer in `examples/documents/returns.md` and names it as its source. To use your own files, run `make ingest DOCS=path/to/folder`.
+The answer, 25 euros and about 2 weeks, comes from `examples/documents/warranty.md`. To use your own files, run `make ingest DOCS=path/to/folder`.
 
 Add `"stream": true` to receive the answer token by token. Open [http://localhost:8000/docs](http://localhost:8000/docs) for the interactive OpenAPI UI.
 
