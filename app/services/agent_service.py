@@ -19,6 +19,7 @@ from app.db.queries import (
     RECORD_SESSION_TURN,
 )
 from app.graph.state import AgentState
+from app.graph.tracing import StepLogger
 from app.models.responses import MessageResponse, RunAgentResponse, SessionResponse, TokenUsage
 
 
@@ -38,6 +39,15 @@ def _final_text(messages: list[BaseMessage]) -> str:
     return ""
 
 
+def _run_config(state: AgentState) -> RunnableConfig:
+    return {
+        "recursion_limit": config.agent_recursion_limit,
+        "callbacks": [StepLogger(state["run_id"], state["tenant_id"])],
+        # Shown in LangSmith when tracing is enabled
+        "metadata": {"agent_run_id": state["run_id"], "session_id": state["session_id"]},
+    }
+
+
 class AgentService:
     """Runs one conversational turn: load history → run the graph → save both messages.
 
@@ -50,12 +60,11 @@ class AgentService:
         graph: CompiledStateGraph[AgentState, None, AgentState, AgentState],
     ) -> None:
         self._graph = graph
-        self._run_config: RunnableConfig = {"recursion_limit": config.agent_recursion_limit}
 
     async def run(self, session_id: str, tenant_id: str, message: str) -> RunAgentResponse:
         """Run the agent for a single turn and return the complete response."""
         state = await self._initial_state(session_id, tenant_id, message)
-        result = cast(AgentState, await self._graph.ainvoke(state, self._run_config))
+        result = cast(AgentState, await self._graph.ainvoke(state, _run_config(state)))
         return await self._finish(result, state, message)
 
     async def stream(
@@ -68,7 +77,7 @@ class AgentService:
         state = await self._initial_state(session_id, tenant_id, message)
         result = state
         async for mode, chunk in self._graph.astream(
-            state, self._run_config, stream_mode=["messages", "values"]
+            state, _run_config(state), stream_mode=["messages", "values"]
         ):
             if mode == "values":
                 result = cast(AgentState, chunk)

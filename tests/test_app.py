@@ -11,7 +11,12 @@ from app.config import AppConfig, config
 from app.db.connection import close_pool, init_pool
 from app.graph import graph
 from app.main import create_app
-from app.middleware.logging import _JsonFormatter, _setup_logging
+from app.middleware.logging import (
+    _JsonFormatter,
+    _request_id,
+    _setup_logging,
+    _TextFormatter,
+)
 
 
 async def test_unknown_route_uses_error_envelope(
@@ -83,6 +88,15 @@ def test_setup_logging_uses_log_format(
         assert isinstance(handler.formatter, _JsonFormatter) is is_json
     finally:
         root.setLevel(level)
+
+
+async def test_text_logs_show_extra_fields_and_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = logging.makeLogRecord({"msg": "agent_step", "levelname": "INFO", "step": "model"})
+    token = _request_id.set("r1")
+    try:
+        assert _TextFormatter().format(record).endswith("INFO agent_step request_id=r1 step=model")
+    finally:
+        _request_id.reset(token)
 
 
 def _settings(**values: object) -> AppConfig:

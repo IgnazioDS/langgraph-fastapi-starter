@@ -1,52 +1,40 @@
-from collections.abc import Iterator
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.db.connection import db_conn
+from app.config import config
 from app.graph.graph import build_graph
 from app.graph.nodes import retrieve_context
 from app.graph.tools import retrieve_documents, search_documents, web_search
-from tests.conftest import FakeLLM
+from app.services.document_service import Document, DocumentService
+from tests.conftest import FakeEmbeddings, FakeLLM
 from tests.test_graph.test_nodes import _make_state
 
 
 @pytest.fixture
-def openai() -> Iterator[MagicMock]:
-    with patch("app.graph.tools.OpenAI") as cls:
-        cls.return_value.embeddings.create.return_value = SimpleNamespace(
-            data=[SimpleNamespace(embedding=[1.0, 0.0])]
-        )
-        yield cls
+def documents(embeddings: FakeEmbeddings) -> None:
+    service = DocumentService()
+    service.ingest([Document("a.md", "blue whales"), Document("b.md", "red apples")], "t1")
+    service.ingest([Document("c.md", "red apples of another tenant")], "t2")
 
 
-@pytest.fixture
-def documents() -> Iterator[None]:
-    with db_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            "CREATE TABLE documents (tenant_id TEXT, content TEXT, source TEXT, embedding vector)"
-        )
-        cur.execute("""
-            INSERT INTO documents VALUES
-                ('t1', 'far', 'a.md', '[0,1]'), ('t1', 'near', 'b.md', '[1,0]'),
-                ('t2', 'other tenant', 'c.md', '[1,0]')
-        """)
-    yield
-    with db_conn() as conn, conn.cursor() as cur:
-        cur.execute("DROP TABLE documents")
-
-
-def test_search_without_documents_table_makes_no_embedding_call(openai: MagicMock) -> None:
+def test_search_without_documents_makes_no_embedding_call(embeddings: FakeEmbeddings) -> None:
     assert search_documents("q", "t1") == []
-    openai.assert_not_called()
+    assert embeddings.texts == []
 
 
-def test_search_is_ranked_and_tenant_scoped(documents: None, openai: MagicMock) -> None:
-    assert search_documents("q", "t1") == ["[b.md]\nnear", "[a.md]\nfar"]
-    assert search_documents("q", "t1", top_k=1) == ["[b.md]\nnear"]
-    assert search_documents("q", "unknown") == []
+def test_search_is_ranked_and_tenant_scoped(documents: None) -> None:
+    assert search_documents("red apples", "t1") == ["[b.md]\nred apples", "[a.md]\nblue whales"]
+    assert search_documents("red apples", "t1", top_k=1) == ["[b.md]\nred apples"]
+    assert search_documents("red apples", "unknown") == []
+
+
+def test_search_ignores_vectors_of_another_model(
+    documents: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "embedding_model", "another-model")
+    assert search_documents("red apples", "t1") == []
 
 
 def test_model_cannot_choose_the_tenant() -> None:
@@ -57,7 +45,7 @@ def test_model_cannot_choose_the_tenant() -> None:
 
 
 async def test_agent_runs_tool_with_tenant_from_state(
-    documents: None, openai: MagicMock, llm: FakeLLM
+    documents: None, llm: FakeLLM
 ) -> None:
     call = {"name": "retrieve_documents", "args": {"query": "q"}, "id": "c1", "type": "tool_call"}
     llm.reply("", tool_calls=[call])
@@ -67,10 +55,10 @@ async def test_agent_runs_tool_with_tenant_from_state(
     result = await build_graph().ainvoke(state)
 
     tool_message = result["messages"][-2]
-    assert tool_message.content == "[c.md]\nother tenant"
+    assert tool_message.content == "[c.md]\nred apples of another tenant"
     assert result["messages"][-1].content == "done"
     assert (result["input_tokens"], result["output_tokens"]) == (20, 10)
-    assert "other tenant" in str(llm.prompts[0][0].content)  # Retrieved context
+    assert "[c.md]\nred apples of another" in str(llm.prompts[0][0].content)  # Retrieved context
 
 
 def test_retrieval_failure_never_reaches_the_prompt() -> None:
