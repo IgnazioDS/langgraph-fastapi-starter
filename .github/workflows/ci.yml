@@ -4,10 +4,33 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly, so a dependency release that breaks fresh installs is noticed here first.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  quality:
+  test:
+    name: Test (Python ${{ matrix.python }}, ${{ matrix.dependencies }} dependencies)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+        dependencies: [locked]
+        include:
+          # The oldest versions pyproject.toml claims to support
+          - { python: "3.11", dependencies: lowest-direct }
+          # What someone installing with pip gets today
+          - { python: "3.13", dependencies: highest }
 
     services:
       postgres:
@@ -15,48 +38,71 @@ jobs:
         env:
           POSTGRES_USER: agent
           POSTGRES_PASSWORD: localdev
-          POSTGRES_DB: agentdb_test
+          POSTGRES_DB: agentdb
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U agent -d agentdb_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U agent -d agentdb"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
     env:
       OPENAI_API_KEY: sk-test-not-real
-      DATABASE_URL: postgresql://agent:localdev@localhost:5432/agentdb_test
-      POSTGRES_HOST: localhost
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: agentdb_test
-      POSTGRES_USER: agent
       POSTGRES_PASSWORD: localdev
-      APP_ENV: development
-      LOG_FORMAT: text
 
     steps:
-      - name: Check out code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
         with:
-          python-version: "3.11"
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
 
-      - name: Run database migrations
-        run: alembic upgrade head
+      - name: Install locked dependencies
+        if: matrix.dependencies == 'locked'
+        run: uv sync --locked --all-extras
+
+      - name: Install ${{ matrix.dependencies }} dependencies
+        if: matrix.dependencies != 'locked'
+        run: uv sync --all-extras --upgrade --resolution ${{ matrix.dependencies }}
 
       - name: Run Ruff
-        run: ruff check app/ tests/ scripts/
+        if: matrix.dependencies == 'locked'
+        run: .venv/bin/ruff check app/ tests/ scripts/
 
       - name: Run MyPy
-        run: mypy app/ --ignore-missing-imports
+        if: matrix.dependencies == 'locked'
+        run: .venv/bin/mypy app/
+
+      - name: Run migrations
+        run: .venv/bin/alembic upgrade head
 
       - name: Run pytest
-        run: pytest -q --tb=short
+        run: .venv/bin/pytest -q --tb=short --cov
+
+  docker:
+    name: Docker stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start the full stack
+        run: |
+          cp .env.example .env
+          make up-all
+
+      - name: Create a key and call an authenticated endpoint
+        run: |
+          key=$(docker compose --profile app exec -T api \
+            python scripts/create_api_key.py --name ci | awk '/API Key:/ {print $3}')
+          curl -fsS http://localhost:8000/health/ready
+          curl -fsS -H "Authorization: Bearer $key" http://localhost:8000/health/detailed
+
+      - name: Show logs
+        if: failure()
+        run: docker compose --profile app logs

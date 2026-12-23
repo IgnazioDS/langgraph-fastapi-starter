@@ -1,19 +1,47 @@
+# `make up` starts only PostgreSQL, for local development.
+# `make up-all` also builds the image, applies migrations, and runs the API.
 services:
   postgres:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: agent
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev}
-      POSTGRES_DB: agentdb
+      POSTGRES_DB: ${POSTGRES_DB:-agentdb}
     ports:
-      - "5432:5432"
+      # Loopback only: the default password must not be reachable from the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agent -d agentdb"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
       timeout: 5s
-      retries: 5
+      retries: 30
+
+  migrate:
+    profiles: [app]
+    image: langgraph-fastapi-starter
+    build: .
+    command: alembic upgrade head
+    env_file: .env
+    environment: &container-db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    profiles: [app]
+    image: langgraph-fastapi-starter
+    build: .
+    env_file: .env
+    environment: *container-db
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
