@@ -6,8 +6,11 @@ the configured server. Set TEST_DATABASE_URL to use a different one.
 """
 
 import os
+import re
+import zlib
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
@@ -82,7 +85,7 @@ def _clean_tables() -> None:
     conn = psycopg2.connect(config.database_url)
     try:
         with conn, conn.cursor() as cur:
-            cur.execute("TRUNCATE api_keys, agent_sessions, agent_messages")
+            cur.execute("TRUNCATE api_keys, agent_sessions, agent_messages, documents")
     finally:
         conn.close()
 
@@ -144,4 +147,30 @@ class FakeLLM:
 def llm() -> Generator[FakeLLM, None, None]:
     fake = FakeLLM()
     with patch("app.graph.nodes.ChatOpenAI", return_value=fake):
+        yield fake
+
+
+class FakeEmbeddings:
+    """Stands in for the OpenAI client. Texts that share words get similar vectors."""
+
+    def __init__(self) -> None:
+        self.embeddings = self
+        self.texts: list[str] = []  # Everything that was embedded
+
+    def create(self, input: list[str], model: str) -> SimpleNamespace:
+        self.texts.extend(input)
+        return SimpleNamespace(data=[SimpleNamespace(embedding=self._vector(t)) for t in input])
+
+    @staticmethod
+    def _vector(text: str) -> list[float]:
+        vector = [0.01] * 256
+        for word in re.findall(r"[a-z0-9]+", text.lower()):
+            vector[zlib.crc32(word.encode()) % 256] += 1.0
+        return vector
+
+
+@pytest.fixture
+def embeddings() -> Generator[FakeEmbeddings, None, None]:
+    fake = FakeEmbeddings()
+    with patch("app.graph.embeddings.OpenAI", return_value=fake):
         yield fake

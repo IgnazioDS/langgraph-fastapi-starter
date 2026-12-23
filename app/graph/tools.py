@@ -15,13 +15,13 @@
 import logging
 from typing import Annotated
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 from langgraph.prebuilt import InjectedState
-from openai import OpenAI
 
 from app.config import config
 from app.db.connection import db_conn
-from app.db.queries import DOCUMENTS_TABLE_EXISTS, SEARCH_DOCUMENTS
+from app.db.queries import SEARCH_DOCUMENTS, TENANT_HAS_DOCUMENTS
+from app.graph.embeddings import embed
 
 logger = logging.getLogger(__name__)
 
@@ -30,25 +30,20 @@ _MAX_DOCUMENTS = 20
 
 def search_documents(query: str, tenant_id: str, top_k: int = 5) -> list[str]:
     """Return the tenant's document chunks closest to the query, best match first."""
+    scope = {"tenant_id": tenant_id, "embedding_model": config.embedding_model}
     with db_conn() as conn, conn.cursor() as cur:
-        cur.execute(DOCUMENTS_TABLE_EXISTS)
+        cur.execute(TENANT_HAS_DOCUMENTS, scope)
         row = cur.fetchone()
     if row is None or not row[0]:
         return []  # Checked first, so the embedding call is only paid for when it is useful.
 
-    client = OpenAI(
-        api_key=config.openai_api_key,
-        base_url=config.openai_base_url,
-        timeout=config.llm_timeout,
-    )
-    embedding = client.embeddings.create(input=query, model=config.embedding_model)
-
+    [embedding] = embed([query])
     with db_conn() as conn, conn.cursor() as cur:
         cur.execute(
             SEARCH_DOCUMENTS,
             {
-                "embedding": str(embedding.data[0].embedding),
-                "tenant_id": tenant_id,
+                **scope,
+                "embedding": str(embedding),
                 "top_k": max(1, min(top_k, _MAX_DOCUMENTS)),
             },
         )
@@ -66,10 +61,10 @@ def web_search(query: str) -> str:
         from tavily import TavilyClient
 
         results = TavilyClient(api_key=config.tavily_api_key).search(query=query, max_results=3)
-    except Exception:
+    except Exception as e:
         # The model gets a neutral message: exception text can contain internal details.
         logger.exception("web_search_failed")
-        return "Web search failed. Answer without it."
+        raise ToolException("Web search failed. Answer without it.") from e
 
     formatted = [
         f"**{r.get('title', 'No title')}**\n{r.get('url', '')}\n{r.get('content', 'No content')}"
@@ -88,11 +83,16 @@ def retrieve_documents(
     topics that may be covered in indexed documents."""
     try:
         documents = search_documents(query, tenant_id, top_k)
-    except Exception:
+    except Exception as e:
         logger.exception("retrieve_documents_failed")
-        return "Document retrieval failed. Answer without it."
+        raise ToolException("Document retrieval failed. Answer without it.") from e
     return "\n\n".join(documents) if documents else "No matching documents."
 
 
 # All tools available to the agent.
 TOOLS: list[BaseTool] = [web_search, retrieve_documents]
+
+# A ToolException reaches the model as a message instead of ending the run. Raise one for
+# failures the model can work around, and the step is logged with status=error.
+for _tool in TOOLS:
+    _tool.handle_tool_error = True

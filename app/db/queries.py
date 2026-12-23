@@ -99,14 +99,51 @@ GET_RECENT_SESSION_MESSAGES = """
 """
 
 # ─── Documents ────────────────────────────────────────────────────────────────
-# The starter ships no documents table. See "Add document retrieval" in the README.
+# Every query filters by embedding_model where vectors are used: vectors from different
+# models cannot be compared.
 
-DOCUMENTS_TABLE_EXISTS = "SELECT to_regclass('documents') IS NOT NULL"
+TENANT_HAS_DOCUMENTS = """
+    SELECT EXISTS (
+        SELECT 1 FROM documents
+        WHERE tenant_id = %(tenant_id)s AND embedding_model = %(embedding_model)s
+    )
+"""
 
 SEARCH_DOCUMENTS = """
     SELECT content, source
     FROM documents
-    WHERE tenant_id = %(tenant_id)s
+    WHERE tenant_id = %(tenant_id)s AND embedding_model = %(embedding_model)s
     ORDER BY embedding <=> %(embedding)s::vector
     LIMIT %(top_k)s
+"""
+
+GET_DOCUMENT_CHUNKS = """
+    SELECT content
+    FROM documents
+    WHERE tenant_id = %(tenant_id)s
+      AND source = %(source)s
+      AND embedding_model = %(embedding_model)s
+    ORDER BY chunk_index
+"""
+
+INSERT_DOCUMENT_CHUNK = """
+    INSERT INTO documents (
+        id, tenant_id, source, chunk_index, content, embedding_model, embedding
+    )
+    VALUES (
+        %(id)s, %(tenant_id)s, %(source)s, %(chunk_index)s, %(content)s, %(embedding_model)s,
+        %(embedding)s::vector
+    )
+"""
+
+DELETE_DOCUMENT = """
+    DELETE FROM documents WHERE tenant_id = %(tenant_id)s AND source = %(source)s
+"""
+
+DELETE_MISSING_DOCUMENTS = """
+    DELETE FROM documents
+    WHERE tenant_id = %(tenant_id)s
+      AND starts_with(source, %(prefix)s)
+      AND source <> ALL(%(keep)s::text[])
+    RETURNING source
 """

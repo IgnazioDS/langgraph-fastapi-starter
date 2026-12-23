@@ -6,7 +6,7 @@
 
 ### Ship a real AI agent API — not another notebook demo.
 
-A lean, open-source, production-shaped Python backend for **LangGraph agents** with **FastAPI**, **PostgreSQL + pgvector**, API-key auth, persistent conversations, Docker, migrations, and tests.
+A lean, open-source, production-shaped Python backend for **LangGraph agents** with **FastAPI**, **PostgreSQL + pgvector**, API-key auth, persistent conversations, answers from your own documents, Docker, migrations, and tests.
 
 [![CI](https://github.com/IgnazioDS/langgraph-fastapi-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/IgnazioDS/langgraph-fastapi-starter/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/IgnazioDS/langgraph-fastapi-starter?display_name=tag)](https://github.com/IgnazioDS/langgraph-fastapi-starter/releases)
@@ -58,11 +58,12 @@ You need Python 3.11+, Docker, and preferably [uv](https://docs.astral.sh/uv/), 
 make install
 make up
 make migrate
+make ingest                                      # Loads the sample files in examples/documents
 make create-key NAME="local-dev" ROLE="admin"
 make dev
 ```
 
-To run everything in Docker instead, use `make up-all`, then create a key with `docker compose exec api python scripts/create_api_key.py --name local-dev --role admin`.
+To run the API in Docker instead, see [Run everything in Docker](#run-everything-in-docker).
 
 Save the API key printed by `make create-key`. It is an operator key, which manages the keys of every tenant, so give applications a `user` key instead. Then call the agent:
 
@@ -72,9 +73,11 @@ curl -X POST http://localhost:8000/v1/agent/run \
   -H "Content-Type: application/json" \
   -d '{
     "session_id": "demo-1",
-    "message": "What makes a reliable production AI agent?"
+    "message": "Can I return a climbing rope?"
   }'
 ```
+
+The agent finds the answer in `examples/documents/returns.md` and names it as its source. To use your own files, run `make ingest DOCS=path/to/folder`.
 
 Add `"stream": true` to receive the answer token by token. Open [http://localhost:8000/docs](http://localhost:8000/docs) for the interactive OpenAPI UI.
 
@@ -90,9 +93,11 @@ For the shortest clone → customize → run → test path, follow [Build Your F
 | Model providers | OpenAI, or any OpenAI-compatible server through `OPENAI_BASE_URL` |
 | Conversation memory | Tenant-isolated sessions and message history persisted in PostgreSQL |
 | Cost limits | Caps on agent steps, history length, and model call time |
-| RAG foundation | pgvector enabled in the first migration plus a tenant-scoped retrieval extension point |
+| Answers from your documents | `make ingest` splits, embeds, and stores Markdown and text files in pgvector, per tenant |
+| Answer quality checks | `make eval` asks your real model questions with known answers and scores the replies |
+| Visibility | One log line per model and tool call with duration and tokens, linked by request ID; LangSmith traces through environment variables |
 | Authentication | Revocable Bearer API keys, admin/user roles, tenant isolation, and hashed storage |
-| Operations | Liveness/readiness endpoints, request IDs, structured JSON logs, non-root Docker image, and Gunicorn |
+| Operations | Liveness/readiness endpoints, structured JSON logs, a [deployment guide](./docs/deploying.md), non-root Docker image, and Gunicorn |
 | Database changes | Reproducible Alembic migrations and parameterized SQL |
 | Quality gates | pytest against a real PostgreSQL, Ruff, MyPy strict mode, a lockfile, and CI on the oldest and newest supported dependencies |
 
@@ -112,8 +117,9 @@ flowchart LR
     Graph --> LLM["OpenAI chat model"]
     LLM -->|tool call| Tools["LangChain tools"]
     Tools --> LLM
-    Graph --> Retrieval["Retrieval extension point"]
-    Retrieval -. optional .-> Vector[("pgvector<br/>documents table")]
+    Graph --> Retrieval["Document retrieval"]
+    Retrieval --> Vector[("pgvector<br/>documents")]
+    Files["Your .md and .txt files"] -->|make ingest| Vector
 ```
 
 The request path stays explicit: FastAPI handles transport, middleware establishes identity, the service loads and saves conversation history, and LangGraph owns the agent loop. PostgreSQL remains the only required datastore.
@@ -158,7 +164,9 @@ langgraph-fastapi-starter/
 │   ├── graph/                   # ← YOUR AGENT LIVES HERE
 │   │   ├── state.py             # Agent state shape
 │   │   ├── nodes.py             # Graph node functions
-│   │   ├── tools.py             # Agent tools and retrieval seam
+│   │   ├── tools.py             # Agent tools and document search
+│   │   ├── embeddings.py        # Text to vectors
+│   │   ├── tracing.py           # Logs every model and tool call
 │   │   └── graph.py             # Graph assembly and routing
 │   ├── routers/                 # Agent, API-key, and health endpoints
 │   ├── services/                # Agent execution and key management
@@ -166,9 +174,11 @@ langgraph-fastapi-starter/
 │   ├── middleware/              # Authentication and structured logging
 │   └── models/                  # Pydantic request/response contracts
 ├── migrations/                  # Alembic schema history
-├── scripts/                     # Key management and health utilities
-├── tests/                       # Router, service, and graph tests
-├── docs/build-your-first-agent.md
+├── scripts/                     # Ingestion, evals, key management, and health check
+├── evals/cases.json             # Questions with known answers, for `make eval`
+├── examples/documents/          # Sample files of a fictional shop
+├── tests/                       # Mirrors app/, runs against a real PostgreSQL
+├── docs/                        # First agent, deploying, and releasing
 ├── docker-compose.yml           # PostgreSQL + pgvector
 ├── Dockerfile                   # Production image
 ├── uv.lock                      # Exact dependency versions tested in CI
@@ -287,7 +297,7 @@ GET /health/detailed   # Status per dependency, needs an API key
 
 ## Database schema
 
-The starter creates three application tables:
+The starter creates four application tables:
 
 ```sql
 api_keys (
@@ -302,15 +312,22 @@ agent_sessions (
 agent_messages (
   id, session_id, tenant_id, role, content, metadata, created_at, seq
 )
+
+documents (                      -- One row per chunk
+  id, tenant_id, source, chunk_index, content, embedding_model, embedding, created_at
+)
 ```
 
-The initial migration also enables the pgvector extension. See [Add document retrieval](#add-document-retrieval) for the document table.
 
 ## Design decisions
 
 ### One datastore first
 
 PostgreSQL stores application data, conversation history, API keys, and—when you add a document table—vectors. This keeps the local and early-production stack understandable. Add Redis or a dedicated vector database when measured constraints justify it.
+
+### Exact document search before a vector index
+
+Every search scans one tenant's chunks. That is always exact, and works with any embedding model. An HNSW index is faster on large collections but applies the tenant filter after searching, so small tenants can get too few results. Add one when your measurements call for it; migration 003 explains how.
 
 ### Explicit SQL over an ORM
 
@@ -384,24 +401,43 @@ Decorate a function with `@tool` in `app/graph/tools.py`, then add it to `TOOLS`
 
 Implement the node in `app/graph/nodes.py`, register it in `app/graph/graph.py`, then connect it with a direct or conditional edge.
 
-### Add document retrieval
+### Answer from your own documents
 
-The agent looks up context in a `documents` table before each answer, and skips the step while the table does not exist. To enable it, run `alembic revision -m "add_documents_table"` and create the table in the migration:
-
-```python
-op.execute("""
-    CREATE TABLE documents (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        tenant_id TEXT NOT NULL,
-        source TEXT NOT NULL,
-        content TEXT NOT NULL,
-        embedding vector(1536) NOT NULL  -- the size EMBEDDING_MODEL produces
-    )
-""")
-op.execute("CREATE INDEX documents_embedding_idx ON documents USING hnsw (embedding vector_cosine_ops)")
+```bash
+make ingest DOCS=handbook                 # A folder or a single file, .md and .txt
+make ingest DOCS=handbook TENANT=acme     # Only visible to that tenant
+make ingest DOCS=handbook PRUNE=1         # Also forget files you deleted
 ```
 
-Fill it with chunks embedded by the same model. Results are always filtered by the caller's tenant.
+Documents are named by their path from the working directory, such as `handbook/returns.md`, and the agent cites that name. For files elsewhere, set `ROOT`, as in `make ingest DOCS=/srv/handbook ROOT=/srv`. Hidden files are skipped.
+
+Run it again after editing files: only changed ones are embedded again. After changing `EMBEDDING_MODEL`, ingest everything again, because vectors from different models cannot be compared.
+
+To support other formats or change how text is split, edit `app/services/document_service.py`.
+
+### Check the quality of answers
+
+`make eval` ingests the sample documents into a separate `_evals` tenant, asks your real model every question in `evals/cases.json`, and fails if an answer lacks the expected facts or its source was not found. Replace the cases and documents with your own. Answers are matched by phrase, so ask for specific facts, not yes or no, and use clearly more documents than the five chunks one search returns. Run it after changing a prompt, a model, or the splitting.
+
+### See what the agent does
+
+Every step is logged with its duration, linked to the request by `request_id`. Prompts and answers are never logged.
+
+```text
+12:04:31 INFO agent_step request_id=3f2a1b4c run_id=run_... tenant_id=default step=retrieve status=ok duration_ms=180 documents=3
+12:04:32 INFO agent_step request_id=3f2a1b4c run_id=run_... tenant_id=default step=model status=ok duration_ms=910 input_tokens=612 output_tokens=48
+```
+
+For full traces in LangSmith, set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in the environment of the process, not only in `.env`. LangSmith receives prompts and answers. To send steps elsewhere, edit `app/graph/tracing.py`.
+
+### Run everything in Docker
+
+```bash
+make up-all
+docker compose --profile app run --rm -v "$PWD/examples:/app/examples:ro" api \
+  python scripts/ingest_documents.py --path examples/documents
+docker compose exec api python scripts/create_api_key.py --name local-dev --role admin
+```
 
 ### Add a database table
 
@@ -427,7 +463,7 @@ The included Dockerfile runs Gunicorn with Uvicorn workers. Before a real deploy
 - put the service behind TLS and a trusted reverse proxy;
 - set the worker count with `WEB_CONCURRENCY`, and keep workers × `DATABASE_POOL_SIZE` below the PostgreSQL connection limit;
 - replace or extend the auth layer for your product's identity model;
-- add rate limiting, tracing, backups, and secret management appropriate to your environment.
+- add rate limiting, backups, and secret management appropriate to your environment.
 
 ```bash
 gunicorn app.main:app \
@@ -439,9 +475,9 @@ gunicorn app.main:app \
 ## Roadmap
 
 - Optional LangGraph PostgreSQL checkpointer
+- PDF and HTML ingestion
 - Adapters for model providers without an OpenAI-compatible API
-- First-party tracing and evaluation hooks
-- Deployment recipes for common cloud platforms
+- Deployment recipes for specific cloud platforms
 
 Have a strong use case for one of these? Start a [GitHub Discussion](https://github.com/IgnazioDS/langgraph-fastapi-starter/discussions).
 

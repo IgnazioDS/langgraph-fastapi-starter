@@ -14,7 +14,8 @@ Security fixes are applied to the latest release and the `main` branch.
 
 Please do not open a public issue for a suspected vulnerability.
 
-Send a private report to `ignaziodesantisofficial@gmail.com` with:
+[Report it privately on GitHub](https://github.com/IgnazioDS/langgraph-fastapi-starter/security/advisories/new),
+or email `ignaziodesantisofficial@gmail.com`, with:
 
 - the affected endpoint, component, or commit;
 - clear reproduction steps or a proof of concept;
