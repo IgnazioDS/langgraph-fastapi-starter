@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 750" width="1000" height="750" role="img" aria-labelledby="t d">
+<title id="t">Terminal recording of the starter answering from its sample documents</title>
+<desc id="d">make ingest loads 10 documents. A question about zipper repairs is answered: a zipper repair costs 25 euros and takes about 2 weeks. make eval passes 10 of 10 questions with qwen3.5-2b.</desc>
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.g{fill:#7ee787}.y{fill:#ffd580}.d{fill:#8b949e}@keyframes k0{0%,2.42%{opacity:0}2.43%,100%{opacity:1}}.k0{animation:k0 24.8s infinite}@keyframes k1{0%,5.91%{opacity:0}5.92%,100%{opacity:1}}.k1{animation:k1 24.8s infinite}@keyframes k2{0%,9.95%{opacity:0}9.96%,100%{opacity:1}}.k2{animation:k2 24.8s infinite}@keyframes k3{0%,13.98%{opacity:0}13.99%,100%{opacity:1}}.k3{animation:k3 24.8s infinite}@keyframes k4{0%,15.39%{opacity:0}15.40%,100%{opacity:1}}.k4{animation:k4 24.8s infinite}@keyframes k5{0%,16.80%{opacity:0}16.81%,100%{opacity:1}}.k5{animation:k5 24.8s infinite}@keyframes k6{0%,23.93%{opacity:0}23.94%,100%{opacity:1}}.k6{animation:k6 24.8s infinite}@keyframes k7{0%,27.96%{opacity:0}27.97%,100%{opacity:1}}.k7{animation:k7 24.8s infinite}@keyframes k8{0%,31.46%{opacity:0}31.47%,100%{opacity:1}}.k8{animation:k8 24.8s infinite}@keyframes k9{0%,35.49%{opacity:0}35.50%,100%{opacity:1}}.k9{animation:k9 24.8s infinite}@keyframes k10{0%,39.52%{opacity:0}39.53%,100%{opacity:1}}.k10{animation:k10 24.8s infinite}@keyframes k11{0%,43.55%{opacity:0}43.56%,100%{opacity:1}}.k11{animation:k11 24.8s infinite}@keyframes k12{0%,47.58%{opacity:0}47.59%,100%{opacity:1}}.k12{animation:k12 24.8s infinite}@keyframes k13{0%,51.61%{opacity:0}51.62%,100%{opacity:1}}.k13{animation:k13 24.8s infinite}@keyframes k14{0%,55.65%{opacity:0}55.66%,100%{opacity:1}}.k14{animation:k14 24.8s infinite}@keyframes k15{0%,59.68%{opacity:0}59.69%,100%{opacity:1}}.k15{animation:k15 24.8s infinite}@keyframes k16{0%,63.71%{opacity:0}63.72%,100%{opacity:1}}.k16{animation:k16 24.8s infinite}@keyframes k17{0%,67.74%{opacity:0}67.75%,100%{opacity:1}}.k17{animation:k17 24.8s infinite}@keyframes k18{0%,71.77%{opacity:0}71.78%,100%{opacity:1}}.k18{animation:k18 24.8s infinite}@keyframes k19{0%,71.78%{opacity:0}71.79%,100%{opacity:1}}.k19{animation:k19 24.8s infinite}@media (prefers-reduced-motion:reduce){text{animation:none!important}}</style>
+<rect width="1000" height="750" rx="10" fill="#0d1117"/><circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
+<text class="k0" x="20" y="62"><tspan class="p">$ </tspan><tspan class="c">make ingest</tspan></text>
+<text class="k1" x="20" y="82"><tspan class="d">→ Ingesting documents...</tspan></text>
+<text class="k1" x="20" y="102"><tspan class="d">.venv/bin/python3 scripts/ingest_documents.py --path "examples/documents" \</tspan></text>
+<text class="k1" x="20" y="122"><tspan class="d">        --tenant-id "default" --root "." </tspan></text>
+<text class="k2" x="20" y="142"><tspan class="g">10 updated (11 chunks), 0 unchanged, 0 removed, for tenant 'default'</tspan></text>
+<text class="k3" x="20" y="182"><tspan class="p">$ </tspan><tspan class="c">curl -s localhost:8000/v1/agent/run -H "Authorization: Bearer $KEY" \</tspan></text>
+<text class="k4" x="20" y="202"><tspan class="c">    -H "Content-Type: application/json" \</tspan></text>
+<text class="k5" x="20" y="222"><tspan class="c">    -d '{"session_id": "demo", "message": "How much is a zipper repair, and how long does it take?"}' | jq .</tspan></text>
+<text class="k6" x="20" y="242">{</text>
+<text class="k6" x="20" y="262">  "session_id": "demo",</text>
+<text class="k6" x="20" y="282"><tspan class="y">  "response": "A zipper repair costs 25 euros and takes about 2 weeks.",</tspan></text>
+<text class="k6" x="20" y="302">  "run_id": "run_20261223T232123775337_c4911cd8",</text>
+<text class="k6" x="20" y="322">  "usage": {</text>
+<text class="k6" x="20" y="342">    "input_tokens": 1178,</text>
+<text class="k6" x="20" y="362">    "output_tokens": 16</text>
+<text class="k6" x="20" y="382">  }</text>
+<text class="k6" x="20" y="402">}</text>
+<text class="k7" x="20" y="442"><tspan class="p">$ </tspan><tspan class="c">make eval</tspan></text>
+<text class="k8" x="20" y="462"><tspan class="d">→ Evaluating answers...</tspan></text>
+<text class="k8" x="20" y="482"><tspan class="d">.venv/bin/python3 scripts/run_evals.py</tspan></text>
+<text class="k9" x="20" y="502"><tspan class="g">PASS</tspan>  How many days do Summit Club members have to return an unused item?</text>
+<text class="k10" x="20" y="522"><tspan class="g">PASS</tspan>  Which three kinds of items can never be returned?</text>
+<text class="k11" x="20" y="542"><tspan class="g">PASS</tspan>  From what order value is standard delivery free?</text>
+<text class="k12" x="20" y="562"><tspan class="g">PASS</tspan>  Which countries outside the European Union do you deliver to?</text>
+<text class="k13" x="20" y="582"><tspan class="g">PASS</tspan>  How long are backpacks covered against defects?</text>
+<text class="k14" x="20" y="602"><tspan class="g">PASS</tspan>  My jacket is out of warranty. What does a zipper repair cost?</text>
+<text class="k15" x="20" y="622"><tspan class="g">PASS</tspan>  What deposit do I pay to rent a tent?</text>
+<text class="k16" x="20" y="642"><tspan class="g">PASS</tspan>  What does it cost if I bring a rented backpack back a day late?</text>
+<text class="k17" x="20" y="662"><tspan class="g">PASS</tspan>  When does the Innsbruck store close on weekdays?</text>
+<text class="k18" x="20" y="682"><tspan class="g">PASS</tspan>  What should I put in the dryer with a down sleeping bag?</text>
+<text class="k19" x="20" y="722"><tspan class="g">10/10 passed with qwen3.5-2b</tspan></text>
+</svg>
