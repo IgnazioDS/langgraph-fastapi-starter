@@ -2,6 +2,20 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may contain breaking changes.
 
+## 0.4.0 - Unreleased
+
+### Changed
+
+- **Document search also matches keywords.** It ranked chunks by embedding only, which can miss exact terms: with weaker embedding models, "Can I return a climbing rope?" did not find the line about ropes. It now combines that ranking with PostgreSQL's full-text search.
+- `make eval` asks two more questions, which the previous search failed with the local models used for testing.
+
+### Upgrading from 0.3.0
+
+Run `alembic upgrade head`. Documents do not have to be loaded again.
+
+- **If your documents are not in English,** change the language in `004_document_keywords.py` before running it, and in `SEARCH_DOCUMENTS`.
+- **If you added migrations after 003, or replaced it with your own,** set `down_revision` in `004_document_keywords.py` to your latest revision first.
+
 ## 0.3.0 - 2026-12-24
 
 ### Added
