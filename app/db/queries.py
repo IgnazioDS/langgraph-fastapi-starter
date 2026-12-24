@@ -109,11 +109,28 @@ TENANT_HAS_DOCUMENTS = """
     )
 """
 
+# Ranks chunks by meaning and by keywords, then adds up 1 / (60 + rank) from both lists
+# (reciprocal rank fusion, with its usual constant). Embeddings find other wordings, keywords
+# find names and exact terms that embeddings blur. Any word of the question may match, because
+# requiring all of them would rarely find anything.
 SEARCH_DOCUMENTS = """
+    WITH question AS (
+        SELECT replace(plainto_tsquery('english', %(query)s)::text, '&', '|')::tsquery AS words
+    ),
+    ranked AS (
+        SELECT content, source,
+            rank() OVER (ORDER BY embedding <=> %(embedding)s::vector) AS meaning_rank,
+            keywords @@ words AS has_keyword,
+            rank() OVER (ORDER BY ts_rank_cd(keywords, words, 1) DESC) AS keyword_rank
+        FROM documents, question
+        WHERE tenant_id = %(tenant_id)s AND embedding_model = %(embedding_model)s
+    )
     SELECT content, source
-    FROM documents
-    WHERE tenant_id = %(tenant_id)s AND embedding_model = %(embedding_model)s
-    ORDER BY embedding <=> %(embedding)s::vector
+    FROM ranked
+    ORDER BY
+        1.0 / (60 + meaning_rank)
+            + CASE WHEN has_keyword THEN 1.0 / (60 + keyword_rank) ELSE 0 END DESC,
+        meaning_rank
     LIMIT %(top_k)s
 """
 
