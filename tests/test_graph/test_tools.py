@@ -30,6 +30,47 @@ def test_search_is_ranked_and_tenant_scoped(documents: None) -> None:
     assert search_documents("red apples", "unknown") == []
 
 
+def _axis(index: int) -> list[float]:
+    return [1.0 if i == index else 0.0 for i in range(3)]
+
+
+def test_search_finds_exact_words_that_the_embedding_misses(embeddings: FakeEmbeddings) -> None:
+    documents = [Document(f"{i}.md", f"Filler text {i}") for i in range(8)]
+    documents.append(Document("ropes.md", "Climbing ropes cannot be returned"))
+    # The embedding ranks the right document last
+    vectors = {d.text: [1.0, 0.1 * i, 0.0] for i, d in enumerate(documents)}
+    question = "Can I return a rope? It's for a friend & me: 'urgent' | <b>!"
+    vectors[question] = _axis(0)
+
+    def fake(texts: list[str]) -> list[list[float]]:
+        return [vectors[text] for text in texts]
+
+    with (
+        patch("app.services.document_service.embed", fake),
+        patch("app.graph.tools.embed", fake),
+    ):
+        DocumentService().ingest(documents, "t1")
+        assert search_documents(question, "t1")[0] == (
+            "[ropes.md]\nClimbing ropes cannot be returned"
+        )
+
+
+def test_search_ranks_by_meaning_when_no_word_matches(embeddings: FakeEmbeddings) -> None:
+    documents = [Document("a.md", "apples"), Document("b.md", "bananas"), Document("c.md", "kiwi")]
+    vectors = {"apples": _axis(1), "bananas": _axis(0), "kiwi": [0.5, 0.5, 0.0], "???": _axis(0)}
+
+    def fake(texts: list[str]) -> list[list[float]]:
+        return [vectors[text] for text in texts]
+
+    with (
+        patch("app.services.document_service.embed", fake),
+        patch("app.graph.tools.embed", fake),
+    ):
+        DocumentService().ingest(documents, "t1")
+        found = search_documents("???", "t1")
+    assert found == ["[b.md]\nbananas", "[c.md]\nkiwi", "[a.md]\napples"]
+
+
 def test_search_ignores_vectors_of_another_model(
     documents: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -97,7 +97,7 @@ For the shortest clone → customize → run → test path, follow [Build Your F
 | Model providers | OpenAI, or any OpenAI-compatible server through `OPENAI_BASE_URL` |
 | Conversation memory | Tenant-isolated sessions and message history persisted in PostgreSQL |
 | Cost limits | Caps on agent steps, history length, and model call time |
-| Answers from your documents | `make ingest` splits, embeds, and stores Markdown and text files in pgvector, per tenant |
+| Answers from your documents | `make ingest` splits, embeds, and stores Markdown and text files per tenant; search combines pgvector and PostgreSQL full-text |
 | Answer quality checks | `make eval` asks your real model questions with known answers and scores the replies |
 | Visibility | One log line per model and tool call with duration and tokens, linked by request ID; LangSmith traces through environment variables |
 | Authentication | Revocable Bearer API keys, admin/user roles, tenant isolation, and hashed storage |
@@ -318,7 +318,8 @@ agent_messages (
 )
 
 documents (                      -- One row per chunk
-  id, tenant_id, source, chunk_index, content, embedding_model, embedding, created_at
+  id, tenant_id, source, chunk_index, content, embedding_model, embedding, created_at,
+  keywords                       -- Maintained by PostgreSQL
 )
 ```
 
@@ -329,9 +330,11 @@ documents (                      -- One row per chunk
 
 PostgreSQL stores application data, conversation history, API keys, and—when you add a document table—vectors. This keeps the local and early-production stack understandable. Add Redis or a dedicated vector database when measured constraints justify it.
 
-### Exact document search before a vector index
+### Document search by meaning and by keywords
 
-Every search scans one tenant's chunks. That is always exact, and works with any embedding model. An HNSW index is faster on large collections but applies the tenant filter after searching, so small tenants can get too few results. Add one when your measurements call for it; migration 003 explains how.
+Embeddings find other wordings of a question, but blur names and exact terms. PostgreSQL's full-text search is the opposite. The starter ranks by both and combines the two lists in one query, without another service. Keyword matching is set to English; migration 004 explains how to change the language.
+
+Every search scans one tenant's chunks, so it is exact and works with any embedding model. An HNSW index is faster on large collections but applies the tenant filter after searching, so small tenants can get too few results. Add one when your measurements call for it; migration 003 explains how.
 
 ### Explicit SQL over an ORM
 

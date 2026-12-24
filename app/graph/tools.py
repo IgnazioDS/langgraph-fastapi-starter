@@ -29,7 +29,7 @@ _MAX_DOCUMENTS = 20
 
 
 def search_documents(query: str, tenant_id: str, top_k: int = 5) -> list[str]:
-    """Return the tenant's document chunks closest to the query, best match first."""
+    """Return the tenant's document chunks that match the query, by meaning and by keywords."""
     scope = {"tenant_id": tenant_id, "embedding_model": config.embedding_model}
     with db_conn() as conn, conn.cursor() as cur:
         cur.execute(TENANT_HAS_DOCUMENTS, scope)
@@ -43,6 +43,7 @@ def search_documents(query: str, tenant_id: str, top_k: int = 5) -> list[str]:
             SEARCH_DOCUMENTS,
             {
                 **scope,
+                "query": query,
                 "embedding": str(embedding),
                 "top_k": max(1, min(top_k, _MAX_DOCUMENTS)),
             },
